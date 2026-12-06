@@ -17,6 +17,8 @@ python diagnose_archive.py <user> <shortcode>  # debug archive API (console only
 pip install -r requirements-dev.txt && python -m pytest   # test suite
 ```
 
+GitHub Actions (`.github/workflows/tests.yml`) runs the same pytest suite on Python 3.10 for every pull request and every push to `main`.
+
 The code is in a private GitHub repo. `*.session`, `config.json` and `downloaded.json` are gitignored on purpose: never commit them (the session file is a live Instagram login).
 
 Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carousel picker), `requests`, `av` (PyAV, optional: inline video playback in the picker; Python 3.10 gets av 17.x, newer av needs 3.11+).
