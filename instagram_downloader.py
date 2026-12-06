@@ -167,6 +167,36 @@ def apply_window_geometry(win, saved) -> bool:
     return True
 
 
+def summarize_run(entries: list[dict], already: int = 0) -> tuple[str, int]:
+    """One-line end-of-run summary from the history entries a run added,
+    e.g. "12 downloaded, 3 marked archived, 1 archive failure". Returns
+    (text, archive_failures); failures are downloads / marks whose move to
+    the Archived collection didn't happen."""
+    counts = {"downloaded": 0, "marked_archived": 0, "skipped": 0, "unsaved": 0}
+    failures = 0
+    for e in entries:
+        outcome = e.get("outcome", "")
+        if outcome in counts:
+            counts[outcome] += 1
+        if outcome in ("downloaded", "marked_archived") and not e.get("archived"):
+            failures += 1
+
+    def part(n: int, one: str, many: str | None = None) -> str:
+        return f"{n} {one if n == 1 else (many or one)}"
+
+    parts = [part(n, label) for n, label in (
+        (counts["downloaded"], "downloaded"),
+        (counts["marked_archived"], "marked archived"),
+        (counts["skipped"], "skipped"),
+        (counts["unsaved"], "unsaved"),
+    ) if n]
+    if failures:
+        parts.append(part(failures, "archive failure", "archive failures"))
+    if already:
+        parts.append(f"{already} already done")
+    return (", ".join(parts) if parts else "nothing new"), failures
+
+
 def load_json(path: Path, default):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -754,6 +784,8 @@ class CarouselPickerDialog:
     CHECK_BLUE = (10, 132, 255)
     BORDER_THICKNESS = 0
 
+    SHORTCUT_HINT = "Click or 1–9 to select · D download · S skip · A mark archived"
+
     CELL_PADX = 6
     CELL_PADY = 6
     BADGE_H = 34  # rough height of the number label / Play button under each thumb
@@ -885,16 +917,18 @@ class CarouselPickerDialog:
         btn_row.pack(fill="x", padx=16, pady=(4, 14))
         self.download_btn = ttk.Button(
             btn_row, text=f"Download 0/{len(pil_images)}", command=self._on_download,
-            style="Accent.TButton", state="disabled", cursor="hand2",
+            style="Accent.TButton", state="disabled", cursor="hand2", underline=0,
         )
         self.download_btn.pack(side="left")
-        ttk.Button(btn_row, text="Skip post", command=self._on_skip, cursor="hand2").pack(side="left", padx=(8, 0))
+        ttk.Button(btn_row, text="Skip post", command=self._on_skip, cursor="hand2",
+                   underline=0).pack(side="left", padx=(8, 0))
         ttk.Button(btn_row, text="Unsave (saved by mistake)", command=self._on_unsave,
                    cursor="hand2").pack(side="left", padx=(8, 0))
         # Bottom right: for posts already saved some other way. Archives the
         # post on Instagram without downloading anything.
         self.mark_archived_btn = ttk.Button(btn_row, text="Mark Archived",
-                                            command=self._on_mark_archived, cursor="hand2")
+                                            command=self._on_mark_archived, cursor="hand2",
+                                            underline=0)
         self.mark_archived_btn.pack(side="right")
         self._mark_archived_tip = Tooltip(
             self.mark_archived_btn,
@@ -905,9 +939,12 @@ class CarouselPickerDialog:
         )
         ttk.Button(btn_row, text="Cancel run", command=self._on_cancel,
                    cursor="hand2").pack(side="right", padx=(0, 8))
-        self.hint_var = tk.StringVar(value="Click a photo to select it")
+        self.hint_var = tk.StringVar(value=self.SHORTCUT_HINT)
         tk.Label(btn_row, textvariable=self.hint_var, bg=self.BG, fg="#6f6f6f",
                  font=("Segoe UI", 9)).pack(side="right", padx=(0, 12))
+
+        self._bind_shortcuts()
+        self.win.focus_set()
 
         # Reopen where the user last left the picker; first time, centre the
         # auto-sized window on the main window.
@@ -915,6 +952,28 @@ class CarouselPickerDialog:
             px = parent.winfo_rootx() + (parent.winfo_width() // 2)
             py = parent.winfo_rooty() + (parent.winfo_height() // 2)
             self.win.geometry(f"{target_w}x{target_h}+{max(0, px - target_w // 2)}+{max(0, py - target_h // 2)}")
+
+    def _bind_shortcuts(self) -> None:
+        """Picker keys. They live on the picker window only, so the full-size
+        viewer (its own window) keeps its arrows / Space / Enter."""
+        for key in ("d", "D"):
+            self.win.bind(f"<KeyPress-{key}>", lambda _e: self._shortcut_download())
+        for key in ("s", "S"):
+            self.win.bind(f"<KeyPress-{key}>", lambda _e: self._on_skip())
+        for key in ("a", "A"):
+            self.win.bind(f"<KeyPress-{key}>", lambda _e: self._on_mark_archived())
+        for n in range(10):
+            idx = 9 if n == 0 else n - 1  # 1..9 = items 1..9, 0 = item 10
+            self.win.bind(f"<KeyPress-{n}>", lambda _e, i=idx: self._shortcut_toggle(i))
+            self.win.bind(f"<KeyPress-KP_{n}>", lambda _e, i=idx: self._shortcut_toggle(i))
+
+    def _shortcut_download(self) -> None:
+        if self.selected:
+            self._on_download()
+
+    def _shortcut_toggle(self, idx: int) -> None:
+        if idx < len(self.originals):
+            self._toggle(idx)
 
     def _close(self, result: tuple[str, list | None]) -> None:
         self.result = result
@@ -2106,12 +2165,12 @@ class App:
             self.progress_var.set(text)
         self._ui(apply)
 
-    def _progress_done(self, downloaded: int, skipped: int, total: int) -> None:
+    def _progress_done(self, downloaded: int, skipped: int, total: int, text: str | None = None) -> None:
         def apply():
             self.progress.stop()
             self.progress.configure(mode="determinate", maximum=max(total, 1))
             self.progress["value"] = total
-            self.progress_var.set(f"Done — {downloaded} downloaded, {skipped} skipped")
+            self.progress_var.set(text or f"Done — {downloaded} downloaded, {skipped} skipped")
         self._ui(apply)
 
     def _progress_reset(self) -> None:
@@ -2383,6 +2442,21 @@ class App:
 
     def on_review_recent(self) -> None:
         RecentDownloadsDialog(self.root, self.history[-10:]).run()
+
+    def _offer_archive_retry(self, failures: int) -> None:
+        """After a run with archive failures, offer to retry them right away.
+        Waits for the run's worker thread to finish first."""
+        if self.worker is not None and self.worker.is_alive():
+            self.root.after(150, lambda: self._offer_archive_retry(failures))
+            return
+        noun = "post wasn't" if failures == 1 else "posts weren't"
+        if messagebox.askyesno(
+            "Archive failures",
+            f"Run finished, but {failures} {noun} moved to {ARCHIVED_COLLECTION_NAME} on Instagram.\n\n"
+            "Retry archiving now? (You can also do it later with Retry archive failures.)",
+            parent=self.root,
+        ):
+            self.on_retry_archive()
 
     def on_retry_archive(self) -> None:
         if not self._preflight(require_folder=False):
@@ -3017,13 +3091,17 @@ class App:
                 self.log(f"All picks queued{tag}. Waiting for background downloads to finish...")
                 self._progress_indeterminate("Finishing background downloads...")
             bg_downloader.stop_and_drain()
+            # Summarise from what was actually recorded (a queued download that
+            # failed in the background isn't counted as downloaded).
+            summary, failures = summarize_run(self.history[history_len_before:], final_skipped)
             self._progress_done(count_new, final_skipped + count_user_skipped + count_unsaved + count_marked,
-                                max(final_total, 1))
-            self.log(
-                f"Done{tag}. Downloaded {count_new}, marked archived {count_marked}, "
-                f"user-skipped {count_user_skipped}, unsaved {count_unsaved}, "
-                f"already-downloaded {final_skipped}."
-            )
+                                max(final_total, 1), text=f"Done{tag}: {summary}")
+            self.log(f"Run summary{tag}: {summary}.")
+            if failures:
+                self.log(f"  {failures} post(s) weren't moved to {ARCHIVED_COLLECTION_NAME} on Instagram. "
+                         "Retry archive failures will try them again.")
+                if not cancelled:
+                    self._ui(lambda n=failures: self._offer_archive_retry(n))
 
             if mode == "review_skipped":
                 # Keep re-skipped posts visible to future review runs: remove them
