@@ -96,6 +96,77 @@ AVATAR_MAX_AGE_SECS = 7 * 24 * 60 * 60
 RECHECK_PAGE_SIZE = 100
 
 
+# ---------- window geometry (remembered picker / viewer position) ----------
+
+_GEOM_RE = re.compile(r"^(\d+)x(\d+)\+(-?\d+)\+(-?\d+)$")
+
+
+def screen_bounds(win) -> tuple[int, int, int, int]:
+    """(x, y, width, height) of the whole desktop. On Windows that spans every
+    monitor (a second screen can sit left of / above the main one, so x/y can
+    be negative); elsewhere it falls back to Tk's main-screen size."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            gm = ctypes.windll.user32.GetSystemMetrics
+            w, h = gm(78), gm(79)  # SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN
+            if w > 0 and h > 0:
+                return gm(76), gm(77), w, h  # SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN
+        except Exception:
+            pass
+    return 0, 0, win.winfo_screenwidth(), win.winfo_screenheight()
+
+
+def clamp_geometry(geom: str, bounds: tuple[int, int, int, int],
+                   min_w: int = 320, min_h: int = 240) -> str | None:
+    """Fit a saved 'WxH+X+Y' inside the desktop bounds: shrink it if the screen
+    got smaller, then slide it back on screen if it hangs off an edge (e.g. a
+    monitor was unplugged). Returns None for an unreadable string."""
+    m = _GEOM_RE.match((geom or "").strip())
+    if not m:
+        return None
+    w, h, x, y = (int(v) for v in m.groups())
+    bx, by, bw, bh = bounds
+    w = max(min(w, bw), min(min_w, bw))
+    h = max(min(h, bh), min(min_h, bh))
+    x = min(max(x, bx), bx + bw - w)
+    y = min(max(y, by), by + bh - h)
+    return f"{w}x{h}+{x}+{y}"
+
+
+def capture_window_geometry(win) -> dict | None:
+    """Snapshot a window's size, position and maximised state for config.json."""
+    try:
+        win.update_idletasks()
+        geom = win.wm_geometry()
+        try:
+            zoomed = win.state() == "zoomed"
+        except tk.TclError:
+            zoomed = False
+    except tk.TclError:
+        return None
+    if not _GEOM_RE.match(geom):
+        return None
+    return {"geometry": geom, "zoomed": zoomed}
+
+
+def apply_window_geometry(win, saved) -> bool:
+    """Put a window back where capture_window_geometry found it, clamped to the
+    current screen. False (and nothing changed) when there's nothing usable."""
+    if not isinstance(saved, dict) or not _GEOM_RE.match(str(saved.get("geometry", ""))):
+        return False
+    geom = clamp_geometry(saved.get("geometry", ""), screen_bounds(win))
+    if not geom:
+        return False
+    win.geometry(geom)
+    if saved.get("zoomed"):
+        try:
+            win.state("zoomed")
+        except tk.TclError:
+            pass  # not supported outside Windows
+    return True
+
+
 def load_json(path: Path, default):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -396,9 +467,11 @@ class MediaViewer:
         top.bind("<Return>", lambda _e: self.toggle_select())
         top.bind("<Escape>", lambda _e: self.close())
 
-        sw, sh = top.winfo_screenwidth(), top.winfo_screenheight()
-        w, h = int(sw * 0.9), int(sh * 0.9)
-        top.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 2}")
+        # Reopen where the user last left the viewer, else 90% of the screen.
+        if not apply_window_geometry(top, picker.viewer_geometry):
+            sw, sh = top.winfo_screenwidth(), top.winfo_screenheight()
+            w, h = int(sw * 0.9), int(sh * 0.9)
+            top.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 2}")
         self.show(idx)
 
     # ---- chrome ----
@@ -469,6 +542,9 @@ class MediaViewer:
     def close(self) -> None:
         self._stop_player()
         self.picker._viewer = None
+        geom = capture_window_geometry(self.top)
+        if geom:
+            self.picker.viewer_geometry = geom
         try:
             self.top.grab_release()
             self.top.destroy()
@@ -606,8 +682,14 @@ class CarouselPickerDialog:
     BADGE_H = 34  # rough height of the number label / Play button under each thumb
 
     def __init__(self, parent: tk.Tk, post: Post, pil_images: list, is_videos: list[bool],
-                 video_fetcher=None):
+                 video_fetcher=None, saved_geometry: dict | None = None,
+                 viewer_geometry: dict | None = None):
         self.parent = parent
+        # Where the user last left this window / the full-size viewer
+        # ({"geometry": "WxH+X+Y", "zoomed": bool}). Updated on close so the
+        # App can store them in config.json for the next picker.
+        self.saved_geometry = saved_geometry
+        self.viewer_geometry = viewer_geometry
         self.post = post
         self.is_videos = is_videos
         # Callable(idx) -> Path of a local copy of that carousel child's video,
@@ -737,10 +819,19 @@ class CarouselPickerDialog:
         tk.Label(btn_row, textvariable=self.hint_var, bg=self.BG, fg="#6f6f6f",
                  font=("Segoe UI", 9)).pack(side="right", padx=(0, 12))
 
-        # Apply target geometry centred on parent.
-        px = parent.winfo_rootx() + (parent.winfo_width() // 2)
-        py = parent.winfo_rooty() + (parent.winfo_height() // 2)
-        self.win.geometry(f"{target_w}x{target_h}+{max(0, px - target_w // 2)}+{max(0, py - target_h // 2)}")
+        # Reopen where the user last left the picker; first time, centre the
+        # auto-sized window on the main window.
+        if not apply_window_geometry(self.win, saved_geometry):
+            px = parent.winfo_rootx() + (parent.winfo_width() // 2)
+            py = parent.winfo_rooty() + (parent.winfo_height() // 2)
+            self.win.geometry(f"{target_w}x{target_h}+{max(0, px - target_w // 2)}+{max(0, py - target_h // 2)}")
+
+    def _close(self, result: tuple[str, list | None]) -> None:
+        self.result = result
+        geom = capture_window_geometry(self.win)
+        if geom:
+            self.saved_geometry = geom
+        self.win.destroy()
 
     def _on_canvas_configure(self, e) -> None:
         # Stretch the inner window to fill canvas so column/row weights take effect.
@@ -993,12 +1084,10 @@ class CarouselPickerDialog:
             self._viewer.refresh_selection()
 
     def _on_download(self) -> None:
-        self.result = ("download", sorted(self.selected))
-        self.win.destroy()
+        self._close(("download", sorted(self.selected)))
 
     def _on_skip(self) -> None:
-        self.result = ("skip", None)
-        self.win.destroy()
+        self._close(("skip", None))
 
     def _on_unsave(self) -> None:
         if not messagebox.askyesno(
@@ -1008,12 +1097,10 @@ class CarouselPickerDialog:
             parent=self.win, icon="warning", default="no",
         ):
             return
-        self.result = ("unsave", None)
-        self.win.destroy()
+        self._close(("unsave", None))
 
     def _on_cancel(self) -> None:
-        self.result = ("cancel", None)
-        self.win.destroy()
+        self._close(("cancel", None))
 
     def run(self) -> tuple[str, list | None]:
         self.win.wait_window()
@@ -2307,6 +2394,18 @@ class App:
         tmp.replace(path)
         return path
 
+    def _remember_picker_geometry(self, dlg: "CarouselPickerDialog") -> None:
+        """Store where the picker (and its viewer) were left, so the next one
+        opens in the same spot, this run and after a restart."""
+        changed = False
+        for key, value in (("picker_geometry", dlg.saved_geometry),
+                           ("viewer_geometry", dlg.viewer_geometry)):
+            if value and self.cfg.get(key) != value:
+                self.cfg[key] = value
+                changed = True
+        if changed:
+            save_json(CONFIG_PATH, self.cfg)
+
     def _show_picker(self, post: Post, pil_images: list, is_videos: list[bool]):
         """Worker-side blocking call. Returns ('download', [indices]) | ('skip', None) | ('cancel', None)."""
         result_holder: dict = {}
@@ -2315,8 +2414,11 @@ class App:
         def open_dialog():
             try:
                 dlg = CarouselPickerDialog(self.root, post, pil_images, is_videos,
-                                           video_fetcher=lambda i: self._fetch_preview_video(post, i))
+                                           video_fetcher=lambda i: self._fetch_preview_video(post, i),
+                                           saved_geometry=self.cfg.get("picker_geometry"),
+                                           viewer_geometry=self.cfg.get("viewer_geometry"))
                 result_holder["value"] = dlg.run()
+                self._remember_picker_geometry(dlg)
             except Exception as e:
                 result_holder["value"] = ("skip", None)
                 self.log(f"  picker error ({e}); skipping post")
