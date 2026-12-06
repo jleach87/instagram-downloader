@@ -57,7 +57,7 @@ Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carous
 7. **Mark Archived** — picker button → `App._mark_archived` (on the `BackgroundDownloader` thread when there is one). No download: runs the normal `_try_archive` and records `outcome=marked_archived` (so Recheck stops counting it as new). A failed move is stored `archived=false`, so **Retry archive failures** picks it up.
 8. **Test archive** — `_test_archive_worker`. Runs the full pipeline on the first not-yet-downloaded saved post.
 9. **Check counts** — `_check_counts_worker` (the **Recheck** link). Iterates all saved posts (100 per page, shortcodes only) and reports `N new of T total`. It must walk the whole feed: never-downloaded older saves sit behind already-downloaded ones, so stopping at the first known post undercounts; the primary button label then reads "Download N new saved posts".
-10. **Retry archive failures** — `_retry_archive_worker`. Re-runs the archive move for history entries with `outcome=downloaded, archived=false`, backing off on rate limits and saving after each one.
+10. **Retry archive failures** — `_retry_archive_worker`. Re-runs the archive move for history entries with `archived=false` (outcome `downloaded` or `marked_archived`), backing off on rate limits and saving after each one.
 11. **Review skipped** — `_download_saved_worker("review_skipped")`. Re-opens the picker for posts whose latest outcome is `skipped`.
 12. **Reload app** — `on_relaunch`. Restarts the process (asks first if a download is running).
 
