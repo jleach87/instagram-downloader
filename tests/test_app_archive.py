@@ -148,3 +148,55 @@ def test_download_one_uses_creator_layout(app, app_module, tmp_path, monkeypatch
     app._download_one(post, out)
     assert (out / "some.creator" / "some.creator - 2024-05-01.jpg").read_bytes() == b"img"
     assert app.history[-1]["owner"] == "some.creator"
+
+
+def _owned_post(mediaid=222, shortcode="MRK"):
+    return SimpleNamespace(mediaid=mediaid, shortcode=shortcode, owner_username="creator")
+
+
+def test_mark_archived_moves_and_records(app, app_module, monkeypatch):
+    app.archived_collection_id = "CID1"
+    moved = []
+    monkeypatch.setattr(app_module.archive_api, "move_to_archived",
+                        lambda s, u, mid, cid: moved.append((mid, cid)) or (True, None))
+    app._mark_archived(_owned_post())
+    assert moved == [(222, "CID1")]
+    assert "MRK" in app.downloaded  # Recheck no longer counts it as new
+    entry = app.history[-1]
+    assert entry["outcome"] == "marked_archived" and entry["archived"] is True
+    assert entry["owner"] == "creator"
+
+
+def test_mark_archived_failure_is_retryable(app, app_module, monkeypatch):
+    app.archived_collection_id = "CID1"
+    monkeypatch.setattr(app_module.archive_api, "move_to_archived",
+                        lambda *a: (False, "feedback_required"))
+    app._mark_archived(_owned_post())
+    entry = app.history[-1]
+    assert entry["outcome"] == "marked_archived" and entry["archived"] is False
+    assert app._archive_disabled_reason == "feedback_required"
+    assert "MRK" in app.downloaded
+
+
+def test_mark_archived_when_archiving_already_off(app, app_module, monkeypatch):
+    app._archive_disabled_reason = "earlier failure"
+    monkeypatch.setattr(app_module.archive_api, "move_to_archived",
+                        lambda *a: pytest.fail("should not call Instagram"))
+    app._mark_archived(_owned_post())
+    assert app.history[-1]["archived"] is False
+    assert any("archiving is off" in line for line in app.logs)
+
+
+def test_handle_post_mark_archived_skips_download(app, app_module, monkeypatch):
+    monkeypatch.setattr(app_module, "PIL_AVAILABLE", True)
+    post = SimpleNamespace(typename="GraphSidecar", mediacount=3, shortcode="MRK",
+                           mediaid=222, owner_username="creator",
+                           get_sidecar_nodes=lambda: [SimpleNamespace(is_video=False)] * 3)
+    app._progress_indeterminate = lambda *a: None
+    app._fetch_thumbnails = lambda nodes: [None] * len(nodes)
+    app._show_picker = lambda *a: ("mark_archived", None)
+    marked = []
+    app._mark_archived = marked.append
+    app._download_one_subset = lambda *a: pytest.fail("should not download")
+    assert app._handle_post(post, None) == "marked_archived"
+    assert marked == [post]

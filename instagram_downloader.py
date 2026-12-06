@@ -668,7 +668,8 @@ class MediaViewer:
 
 class CarouselPickerDialog:
     """Modal dialog letting the user toggle which carousel children to download.
-    Returns ('download', [indices]) | ('skip', None) | ('cancel', None) via run()."""
+    Returns ('download', [indices]) | ('skip', None) | ('unsave', None) |
+    ('mark_archived', None) | ('cancel', None) via run()."""
 
     # Selection is shown iPhone-Photos style: a check circle drawn into the
     # top-right corner of each thumbnail (blue + white tick when selected,
@@ -814,7 +815,20 @@ class CarouselPickerDialog:
         ttk.Button(btn_row, text="Skip post", command=self._on_skip, cursor="hand2").pack(side="left", padx=(8, 0))
         ttk.Button(btn_row, text="Unsave (saved by mistake)", command=self._on_unsave,
                    cursor="hand2").pack(side="left", padx=(8, 0))
-        ttk.Button(btn_row, text="Cancel run", command=self._on_cancel, cursor="hand2").pack(side="right")
+        # Bottom right: for posts already saved some other way. Archives the
+        # post on Instagram without downloading anything.
+        self.mark_archived_btn = ttk.Button(btn_row, text="Mark Archived",
+                                            command=self._on_mark_archived, cursor="hand2")
+        self.mark_archived_btn.pack(side="right")
+        self._mark_archived_tip = Tooltip(
+            self.mark_archived_btn,
+            "Already have this post? Moves it to your Archived collection on "
+            "Instagram without downloading anything, records it as done, and "
+            "goes on to the next post.",
+            bg="#2e2e2e", fg="#e6e6e6", border="#3a3a3a",
+        )
+        ttk.Button(btn_row, text="Cancel run", command=self._on_cancel,
+                   cursor="hand2").pack(side="right", padx=(0, 8))
         self.hint_var = tk.StringVar(value="Click a photo to select it")
         tk.Label(btn_row, textvariable=self.hint_var, bg=self.BG, fg="#6f6f6f",
                  font=("Segoe UI", 9)).pack(side="right", padx=(0, 12))
@@ -1099,6 +1113,9 @@ class CarouselPickerDialog:
             return
         self._close(("unsave", None))
 
+    def _on_mark_archived(self) -> None:
+        self._close(("mark_archived", None))
+
     def _on_cancel(self) -> None:
         self._close(("cancel", None))
 
@@ -1112,6 +1129,7 @@ class RecentDownloadsDialog:
 
     BADGE_OK = ("✓ archived", "#3a3")
     BADGE_FAIL = ("✗ not archived", "#d33")
+    BADGE_MARKED = ("✓ marked archived", "#3a3")
     BADGE_SKIP = ("— skipped", "#888")
     BADGE_UNSAVED = ("⌫ unsaved", "#d33")
 
@@ -1179,6 +1197,8 @@ class RecentDownloadsDialog:
             text, color = self.BADGE_UNSAVED
         elif outcome == "skipped":
             text, color = self.BADGE_SKIP
+        elif archived and outcome == "marked_archived":
+            text, color = self.BADGE_MARKED
         elif archived:
             text, color = self.BADGE_OK
         else:
@@ -2462,6 +2482,22 @@ class App:
         # Either way, record it locally so we don't re-prompt for the same post next run.
         self._record_history(post.shortcode, "unsaved", False)
 
+    def _mark_archived(self, post: Post) -> None:
+        """'Mark Archived' in the picker: the user already has this post, so
+        skip the download and only move it to the Archived collection. Same
+        archive path (and failure handling) as after a normal download; a
+        failure is recorded as archived=False so Retry archive failures can
+        pick it up later."""
+        self.log(f"Marking {post.shortcode} archived (no download)...")
+        if self._archive_disabled_reason is not None:
+            self.log(f"  not moved on Instagram: archiving is off for this run "
+                     f"({self._archive_disabled_reason}). Use Retry archive failures later.")
+        archived = self._try_archive(post)
+        if not archived and self._archive_disabled_reason is None:
+            self.log("  not moved on Instagram. Use Retry archive failures later.")
+        self._record_history(post.shortcode, "marked_archived", archived,
+                             owner=self._post_owner(post))
+
     def _try_archive(self, post: Post) -> bool:
         """Attempt to move post into the Archived collection. Returns True iff it succeeded.
         Swallows exceptions, sets _archive_disabled_reason on first failure."""
@@ -2500,7 +2536,7 @@ class App:
         bg_downloader: "BackgroundDownloader | None" = None,
     ) -> str:
         """Download a post, going through the carousel picker if it's a multi-asset post.
-        Returns one of 'downloaded' | 'skipped' | 'unsaved' | 'cancelled'."""
+        Returns one of 'downloaded' | 'skipped' | 'unsaved' | 'marked_archived' | 'cancelled'."""
         is_carousel = getattr(post, "typename", "") == "GraphSidecar" and post.mediacount >= 2
         if is_carousel and PIL_AVAILABLE:
             try:
@@ -2530,6 +2566,14 @@ class App:
             if action == "unsave":
                 self._unsave_post(post)
                 return "unsaved"
+            if action == "mark_archived":
+                # Through the background worker when there is one, so archive
+                # requests stay in order with the downloads queued before it.
+                if bg_downloader is not None:
+                    bg_downloader.enqueue(lambda p=post: self._mark_archived(p))
+                else:
+                    self._mark_archived(post)
+                return "marked_archived"
             if action == "skip" or not selected:
                 self.log(f"Skipped {post.shortcode}.")
                 self._record_history(post.shortcode, "skipped", False)
@@ -2615,6 +2659,10 @@ class App:
             if outcome == "skipped":
                 self._progress_done(0, 1, 1)
                 self.log("Test: post skipped via picker — archive step did not run.")
+                return
+            if outcome == "marked_archived":
+                self._progress_done(0, 1, 1)
+                self.log("Test: marked archived via picker — nothing downloaded, archive step ran.")
                 return
             self._progress_done(1, 0, 1)
             archive_status = (
@@ -2817,6 +2865,7 @@ class App:
             count_new = 0
             count_user_skipped = 0
             count_unsaved = 0
+            count_marked = 0
             cancelled = False
             i = 0
             try:
@@ -2850,6 +2899,8 @@ class App:
                         count_user_skipped += 1
                     elif outcome == "unsaved":
                         count_unsaved += 1
+                    elif outcome == "marked_archived":
+                        count_marked += 1
                     elif outcome == "cancelled":
                         self.log("Run cancelled by user.")
                         cancelled = True
@@ -2869,16 +2920,18 @@ class App:
 
             with state_cv:
                 final_skipped = skipped_already
-            final_total = i if cancelled else (count_new + count_user_skipped + count_unsaved)
+            final_total = i if cancelled else (count_new + count_user_skipped + count_unsaved + count_marked)
             tag = " (cancelled)" if cancelled else ""
-            if count_new > 0:
+            if count_new or count_marked:
                 self.log(f"All picks queued{tag}. Waiting for background downloads to finish...")
                 self._progress_indeterminate("Finishing background downloads...")
             bg_downloader.stop_and_drain()
-            self._progress_done(count_new, final_skipped + count_user_skipped + count_unsaved, max(final_total, 1))
+            self._progress_done(count_new, final_skipped + count_user_skipped + count_unsaved + count_marked,
+                                max(final_total, 1))
             self.log(
-                f"Done{tag}. Downloaded {count_new}, user-skipped {count_user_skipped}, "
-                f"unsaved {count_unsaved}, already-downloaded {final_skipped}."
+                f"Done{tag}. Downloaded {count_new}, marked archived {count_marked}, "
+                f"user-skipped {count_user_skipped}, unsaved {count_unsaved}, "
+                f"already-downloaded {final_skipped}."
             )
 
             if mode == "review_skipped":
