@@ -19,7 +19,7 @@ pip install -r requirements-dev.txt && python -m pytest   # test suite
 
 The code is in a private GitHub repo. `*.session`, `config.json` and `downloaded.json` are gitignored on purpose: never commit them (the session file is a live Instagram login).
 
-Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carousel picker), `requests`.
+Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carousel picker), `requests`, `av` (PyAV, optional: inline video playback in the picker; Python 3.10 gets av 17.x, newer av needs 3.11+).
 
 ## File map
 
@@ -39,7 +39,7 @@ Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carous
 ## Key classes in `instagram_downloader.py`
 
 - **`App`** — the Tk window. UI build + all worker entry points.
-- **`CarouselPickerDialog`** — modal grid for picking which children of a sidecar post to download. Auto-sized to maximise per-thumb area; re-rasterises on resize (80ms debounce). Selection is shown iPhone-Photos style: `_with_check` draws a blue check circle (selected) or white ring (unselected, thumb dimmed) into the top-right of each thumbnail; the preview "eye" button sits top-left. Returns one of `("download", [indices]) | ("skip", None) | ("unsave", None) | ("cancel", None)`.
+- **`CarouselPickerDialog`** — modal grid for picking which children of a sidecar post to download. Auto-sized to maximise per-thumb area; re-rasterises on resize (80ms debounce). Selection is shown iPhone-Photos style: `_with_check` draws a blue check circle (selected) or white ring (unselected, thumb dimmed) into the top-right of each thumbnail; the preview "eye" button sits top-left. Video items have a **▶ Play** button under the thumbnail: `_fetch_preview_video` downloads the clip once (CDN, from the post data already loaded) into `PREVIEW_DIR` (temp, cleared after 24h), then `InlineVideoPlayer` plays it muted in that thumbnail's spot via PyAV. Without PyAV it opens in the default Windows player instead. Returns one of `("download", [indices]) | ("skip", None) | ("unsave", None) | ("cancel", None)`.
 - **`ThumbnailPrefetcher`** — background thread that fetches sidecar thumbnails up to `max_ahead=3` posts in advance so the picker opens instantly. `enqueue` / `get_or_fetch` (blocking) / `evict` / `cancel`.
 - **`BackgroundDownloader`** — single worker thread with a bounded queue (`maxsize=3`) that runs the download + archive for a post while the picker moves on to the next one. A full queue blocks the picker on purpose (back-pressure).
 - **`Tooltip`** — themed hover tip (450ms delay). Every main-window button gets one from `App.BUTTON_TIPS` via `_add_tooltips`; add a line there when you add a button.
