@@ -41,6 +41,7 @@ Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carous
 - **`CarouselPickerDialog`** — modal grid for picking which children of a sidecar post to download. Auto-sized to maximise per-thumb area; re-rasterises on resize (80ms debounce). Returns one of `("download", [indices]) | ("skip", None) | ("unsave", None) | ("cancel", None)`.
 - **`ThumbnailPrefetcher`** — background thread that fetches sidecar thumbnails up to `max_ahead=3` posts in advance so the picker opens instantly. `enqueue` / `get_or_fetch` (blocking) / `evict` / `cancel`.
 - **`BackgroundDownloader`** — single worker thread with a bounded queue (`maxsize=3`) that runs the download + archive for a post while the picker moves on to the next one. A full queue blocks the picker on purpose (back-pressure).
+- **`Tooltip`** — themed hover tip (450ms delay). Every main-window button gets one from `App.BUTTON_TIPS` via `_add_tooltips`; add a line there when you add a button.
 - **`RecentDownloadsDialog`** — read-only list of the last 10 history entries with archive-status badges.
 
 ## Workflows (see `workflows.html` for diagrams)
@@ -66,6 +67,8 @@ Downloads end up as `YYYY-MM-DD.ext` in the chosen folder. Same-day collisions a
 Cards, top to bottom: Account (avatar, dropdown, status, Log in / Remove), Download folder, Saved posts (Only new / All saved toggle, Recheck, primary Download button, secondary toolbar), Single post URL, Progress / Log. Card helpers are `_make_card` / `_card_body`; toolbar buttons come from `_toolbar_button`.
 
 The log is collapsible: click the **Log** header row (`_toggle_log`). Collapsed state persists in `config.json` as `log_collapsed`. Each line is prefixed with an `HH:MM:SS` timestamp captured when `log()` is called, not when the queue drains.
+
+Password and 2FA prompts use `App._ask_text`, a modal card in the app's palette (not `simpledialog`).
 
 ## Threading model
 

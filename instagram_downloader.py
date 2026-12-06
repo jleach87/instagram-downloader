@@ -734,6 +734,66 @@ class BackgroundDownloader:
                 self.log(f"  background download failed: {e}")
 
 
+class Tooltip:
+    """Small hover tip for a widget, in the app's colours. Appears after a
+    short delay, follows the widget (below it, or above near the screen
+    bottom) and hides on leave or click."""
+
+    DELAY_MS = 450
+
+    def __init__(self, widget: tk.Widget, text: str, *, bg: str, fg: str, border: str) -> None:
+        self.widget = widget
+        self.text = text
+        self.colors = (bg, fg, border)
+        self._after: str | None = None
+        self._tip: tk.Toplevel | None = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+
+    def _schedule(self, _e=None) -> None:
+        self._cancel()
+        self._after = self.widget.after(self.DELAY_MS, self._show)
+
+    def _cancel(self) -> None:
+        if self._after:
+            self.widget.after_cancel(self._after)
+            self._after = None
+
+    def _show(self) -> None:
+        self._after = None
+        if self._tip or not self.widget.winfo_exists():
+            return
+        bg, fg, border = self.colors
+        tip = tk.Toplevel(self.widget)
+        tip.wm_overrideredirect(True)
+        try:
+            tip.wm_attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        tip.configure(bg=border)  # 1px border via padding
+        tk.Label(
+            tip, text=self.text, bg=bg, fg=fg, justify="left", wraplength=300,
+            font=("Segoe UI", 9), padx=10, pady=7,
+        ).pack(padx=1, pady=1)
+        tip.update_idletasks()
+        w, h = tip.winfo_reqwidth(), tip.winfo_reqheight()
+        x = self.widget.winfo_rootx() + self.widget.winfo_width() // 2 - w // 2
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+        sw, sh = tip.winfo_screenwidth(), tip.winfo_screenheight()
+        x = max(4, min(x, sw - w - 4))
+        if y + h > sh - 4:
+            y = self.widget.winfo_rooty() - h - 6
+        tip.wm_geometry(f"+{x}+{y}")
+        self._tip = tip
+
+    def _hide(self, _e=None) -> None:
+        self._cancel()
+        if self._tip:
+            self._tip.destroy()
+            self._tip = None
+
+
 class App:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
@@ -981,7 +1041,8 @@ class App:
             highlightthickness=0,
         )
         path_entry.pack(side="left", fill="x", expand=True)
-        ttk.Button(folder_row, text="Change", command=self.on_browse).pack(side="left", padx=(8, 0))
+        self.change_btn = ttk.Button(folder_row, text="Change", command=self.on_browse)
+        self.change_btn.pack(side="left", padx=(8, 0))
 
         # ---------- Saved-posts card ----------
         saved_card = self._make_card(body, label="Saved posts")
@@ -1020,7 +1081,8 @@ class App:
         self.review_btn = self._toolbar_button(toolbar, "📜  Recent downloads", self.on_review_recent)
         self.review_btn.pack(side="left", padx=(0, 6))
         # Reload anchored to the right of the toolbar.
-        self._toolbar_button(toolbar, "⟳  Reload app", self.on_relaunch).pack(side="right")
+        self.reload_btn = self._toolbar_button(toolbar, "⟳  Reload app", self.on_relaunch)
+        self.reload_btn.pack(side="right")
 
         # ---------- Single URL card ----------
         url_card = self._make_card(body, label="Single post URL")
@@ -1087,6 +1149,45 @@ class App:
 
         self._refresh_button_state()
         self._refresh_primary_label()
+        self._add_tooltips()
+
+    # Hover help for every main-window button. Shown even when a button is
+    # disabled, so you can find out what it does before logging in.
+    BUTTON_TIPS = {
+        "login_btn": "Log in to the account picked in the dropdown. Uses its saved login "
+                     "if there is one; otherwise asks for your password (and a 2FA code if "
+                     "Instagram wants one).",
+        "remove_btn": "Forget this account: deletes its saved login and settings from this "
+                      "computer. Your download history is kept.",
+        "change_btn": "Pick the folder downloads are saved to. Files are named by the post's "
+                      "date, like 2026-12-06.jpg.",
+        "only_new": "Only go through saved posts you haven't already downloaded, skipped "
+                    "or unsaved.",
+        "all": "Go through every saved post, including ones you've already downloaded.",
+        "check_btn": "Count your saved posts and how many are new. Doesn't download anything.",
+        "saved_btn": "Download your saved posts (only new ones or all, per the toggle above). "
+                     "Carousels open a picker so you choose which photos to keep. Each "
+                     "finished post is moved to your \"Archived\" collection on Instagram so "
+                     "it leaves your main Saved list.",
+        "retry_archive_btn": "Try again to move posts to \"Archived\" on Instagram that "
+                             "downloaded fine but failed to archive.",
+        "review_skipped_btn": "Reopen the picker for posts you skipped earlier, so you can "
+                              "download or unsave them.",
+        "test_btn": "Run the full download + archive on just one saved post you haven't "
+                    "downloaded yet, to check archiving works.",
+        "review_btn": "Show your last 10 downloads and whether each one was archived.",
+        "reload_btn": "Restart the app. Asks first if a download is running.",
+        "fetch_btn": "Download a single post from a pasted Instagram link (post, reel or "
+                     "IGTV), with the same picker and archive steps.",
+    }
+
+    def _add_tooltips(self) -> None:
+        self._tooltips: dict[str, Tooltip] = {}
+        for name, text in self.BUTTON_TIPS.items():
+            widget = getattr(self, name, None) or self._mode_buttons.get(name)
+            if widget is not None:
+                self._tooltips[name] = Tooltip(widget, text, bg=self._panel2, fg=self._ink,
+                                               border=self._border)
 
     def _refresh_primary_label(self) -> None:
         """Set the big-button label based on mode + (if known) the latest count."""
