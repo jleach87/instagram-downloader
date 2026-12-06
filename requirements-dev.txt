@@ -2,5 +2,6 @@
 instaloader>=4.16.1
 sv_ttk
 Pillow
+av  # PyAV, optional: inline video playback in the carousel picker
 requests
 pytest

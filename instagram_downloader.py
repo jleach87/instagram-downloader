@@ -11,9 +11,13 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import queue
 import re
 import shutil
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 import webbrowser
@@ -34,6 +38,12 @@ try:
     PIL_AVAILABLE = True
 except ImportError:
     PIL_AVAILABLE = False
+try:
+    import av  # PyAV: decodes carousel videos for inline playback in the picker
+    AV_AVAILABLE = True
+except ImportError:
+    av = None
+    AV_AVAILABLE = False
 from instaloader.exceptions import (
     BadCredentialsException,
     ConnectionException,
@@ -48,6 +58,35 @@ DOWNLOADED_PATH = SCRIPT_DIR / "downloaded.json"
 MEDIA_EXTS = {".jpg", ".jpeg", ".png", ".mp4"}
 SHORTCODE_RE = re.compile(r"instagram\.com/(?:p|reel|tv)/([A-Za-z0-9_-]+)")
 ARCHIVED_COLLECTION_NAME = "Archived"
+# Carousel video previews are downloaded here and opened in the PC's own video
+# player. Files older than PREVIEW_MAX_AGE_SECS are cleared at startup.
+PREVIEW_DIR = Path(tempfile.gettempdir()) / "instagram-downloader-previews"
+PREVIEW_MAX_AGE_SECS = 24 * 60 * 60
+
+
+def open_with_default_app(path: Path) -> None:
+    """Open a local file in the OS's default app (on Windows: Media Player,
+    VLC, whatever is set for .mp4)."""
+    if sys.platform.startswith("win"):
+        os.startfile(str(path))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)])
+    else:
+        subprocess.Popen(["xdg-open", str(path)])
+
+
+def clean_preview_dir(now: float | None = None) -> None:
+    """Delete video previews older than PREVIEW_MAX_AGE_SECS. Never raises."""
+    now = time.time() if now is None else now
+    try:
+        for f in PREVIEW_DIR.iterdir():
+            try:
+                if f.is_file() and now - f.stat().st_mtime > PREVIEW_MAX_AGE_SECS:
+                    f.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
 # After Instagram says feedback_required / checkpoint / 429, wait this long
 # before the app will hit it again without asking first.
 BLOCK_COOLDOWN_SECS = 60 * 60
@@ -167,6 +206,124 @@ def download_selected_assets(loader: Instaloader, post: Post, selected_indices, 
     return temp_dir
 
 
+class InlineVideoPlayer:
+    """Plays a local video file inside a Tk widget, muted, using PyAV.
+
+    A background thread decodes frames, shrinks each to `size_fn()` and hands
+    them over through a small queue (so decoding never runs far ahead). The Tk
+    side calls `tick()` from `after()` to show each frame at its timestamp.
+    `on_frame(img)` gets a PIL image, `on_end()` runs once when the clip ends
+    or `stop()` is called."""
+
+    _END = object()  # queued after the last frame
+
+    def __init__(self, widget: tk.Widget, path: Path, size_fn, on_frame, on_end) -> None:
+        self.widget = widget
+        self.path = path
+        self.size_fn = size_fn
+        self.on_frame = on_frame
+        self.on_end = on_end
+        self.frames: queue.Queue = queue.Queue(maxsize=8)
+        self._stop = threading.Event()
+        self.paused = False
+        self._t0 = 0.0          # wall-clock time that corresponds to video time 0
+        self._paused_at = 0.0
+        self._pending = None    # next (t, img) waiting for its moment
+        self._ended = False
+        self._after: str | None = None
+        self.error: Exception | None = None
+
+    def start(self) -> None:
+        threading.Thread(target=self._decode, daemon=True).start()
+        self._t0 = time.monotonic()
+        self._schedule()
+
+    def _decode(self) -> None:
+        try:
+            with av.open(str(self.path)) as container:
+                stream = container.streams.video[0]
+                stream.thread_type = "AUTO"
+                for frame in container.decode(stream):
+                    if self._stop.is_set():
+                        return
+                    img = frame.to_image()
+                    img.thumbnail(self.size_fn())
+                    t = float(frame.time or 0.0)
+                    while not self._stop.is_set():
+                        try:
+                            self.frames.put((t, img), timeout=0.2)
+                            break
+                        except queue.Full:
+                            continue
+        except Exception as e:  # noqa: BLE001 - reported through on_end
+            self.error = e
+        finally:
+            while not self._stop.is_set():
+                try:
+                    self.frames.put(self._END, timeout=0.2)
+                    break
+                except queue.Full:
+                    continue
+
+    def _schedule(self) -> None:
+        try:
+            self._after = self.widget.after(10, self.tick)
+        except tk.TclError:
+            self.stop()
+
+    def tick(self) -> None:
+        self._after = None
+        if self._ended:
+            return
+        if not self.paused:
+            now = time.monotonic() - self._t0
+            due = None  # newest frame whose time has come; older late ones are dropped
+            while True:
+                if self._pending is None:
+                    try:
+                        self._pending = self.frames.get_nowait()
+                    except queue.Empty:
+                        break
+                if self._pending is self._END:  # end of clip
+                    if due is not None:
+                        self.on_frame(due)
+                    self._finish()
+                    return
+                t, img = self._pending
+                if t > now:
+                    break
+                self._pending = None
+                due = img
+            if due is not None:
+                self.on_frame(due)
+        self._schedule()
+
+    def toggle_pause(self) -> None:
+        if self.paused:
+            self._t0 += time.monotonic() - self._paused_at
+            self.paused = False
+        else:
+            self._paused_at = time.monotonic()
+            self.paused = True
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._finish()
+
+    def _finish(self) -> None:
+        if self._ended:
+            return
+        self._ended = True
+        self._stop.set()
+        if self._after is not None:
+            try:
+                self.widget.after_cancel(self._after)
+            except tk.TclError:
+                pass
+            self._after = None
+        self.on_end()
+
+
 class CarouselPickerDialog:
     """Modal dialog letting the user toggle which carousel children to download.
     Returns ('download', [indices]) | ('skip', None) | ('cancel', None) via run()."""
@@ -180,12 +337,20 @@ class CarouselPickerDialog:
 
     CELL_PADX = 6
     CELL_PADY = 6
-    BADGE_H = 22  # rough height of the number/video label under each thumb
+    BADGE_H = 34  # rough height of the number label / Play button under each thumb
 
-    def __init__(self, parent: tk.Tk, post: Post, pil_images: list, is_videos: list[bool]):
+    def __init__(self, parent: tk.Tk, post: Post, pil_images: list, is_videos: list[bool],
+                 video_fetcher=None):
         self.parent = parent
         self.post = post
         self.is_videos = is_videos
+        # Callable(idx) -> Path of a local copy of that carousel child's video,
+        # used to play video previews on this PC. None = fall back to the web.
+        self.video_fetcher = video_fetcher
+        self._video_jobs: dict[int, dict] = {}
+        self.play_buttons: dict[int, ttk.Button] = {}
+        self._player: InlineVideoPlayer | None = None
+        self._player_idx: int | None = None
         self.selected: set[int] = set()
         self.result: tuple[str, list | None] = ("skip", None)
 
@@ -260,8 +425,15 @@ class CarouselPickerDialog:
             cell.grid(row=i // self.cols, column=i % self.cols, padx=self.CELL_PADX, pady=self.CELL_PADY)
             lbl = tk.Label(cell, bd=0, cursor="hand2", bg=self.BG)
             lbl.pack()
-            badge = f"{i + 1}" + ("  ▶ video" if is_videos[i] else "")
-            tk.Label(cell, text=badge, font=("Segoe UI", 9), bg=self.BG, fg="#9a9a9a").pack(pady=(4, 0))
+            under = tk.Frame(cell, bg=self.BG)
+            under.pack(pady=(4, 0))
+            tk.Label(under, text=f"{i + 1}" + ("  · video" if is_videos[i] else ""),
+                     font=("Segoe UI", 9), bg=self.BG, fg="#9a9a9a").pack(side="left")
+            if is_videos[i]:
+                btn = ttk.Button(under, text="▶  Play", style="Toolbar.TButton", cursor="hand2",
+                                 command=lambda idx=i: self._toggle_play(idx))
+                btn.pack(side="left", padx=(10, 0))
+                self.play_buttons[i] = btn
             lbl.bind("<Button-1>", lambda _e, idx=i: self._toggle(idx))
             self._make_eye_button(lbl, i)
             self.frames.append(cell)
@@ -280,6 +452,7 @@ class CarouselPickerDialog:
             self.canvas.yview_scroll(int(-1 * (e.delta / 120)), "units")
         self.canvas.bind_all("<MouseWheel>", _on_mousewheel)
         self.win.bind("<Destroy>", lambda _e: self.canvas.unbind_all("<MouseWheel>"))
+        self.win.bind("<Destroy>", lambda _e: self._stop_video(), add="+")
 
         # Buttons: rounded sv_ttk buttons, same as the main window.
         btn_row = tk.Frame(self.win, bg=self.BG)
@@ -293,7 +466,8 @@ class CarouselPickerDialog:
         ttk.Button(btn_row, text="Unsave (saved by mistake)", command=self._on_unsave,
                    cursor="hand2").pack(side="left", padx=(8, 0))
         ttk.Button(btn_row, text="Cancel run", command=self._on_cancel, cursor="hand2").pack(side="right")
-        tk.Label(btn_row, text="Click a photo to select it", bg=self.BG, fg="#6f6f6f",
+        self.hint_var = tk.StringVar(value="Click a photo to select it")
+        tk.Label(btn_row, textvariable=self.hint_var, bg=self.BG, fg="#6f6f6f",
                  font=("Segoe UI", 9)).pack(side="right", padx=(0, 12))
 
         # Apply target geometry centred on parent.
@@ -357,12 +531,26 @@ class CarouselPickerDialog:
     def _with_check(cls, thumb, selected: bool):
         """Return a copy of `thumb` with an iPhone-style check circle in the
         top-right corner. Drawn at 4x and shrunk so the circle edge is smooth."""
-        from PIL import ImageDraw, ImageEnhance
+        from PIL import ImageEnhance
         img = thumb.convert("RGB")
         if not selected:
             img = ImageEnhance.Brightness(img).enhance(0.78)
         d = max(22, min(34, min(img.size) // 7))  # circle diameter
         margin = max(6, d // 3)
+        badge = cls._badge(d, selected)
+        out = img.convert("RGBA")
+        out.alpha_composite(badge, (out.width - d - margin, margin))
+        return out.convert("RGB")
+
+    _badge_cache: dict = {}
+
+    @classmethod
+    def _badge(cls, d: int, selected: bool):
+        """The check-circle image for diameter `d`, cached (video frames reuse it)."""
+        key = (d, selected)
+        if key in cls._badge_cache:
+            return cls._badge_cache[key]
+        from PIL import ImageDraw
         k = 4
         big = d * k
         layer = Image.new("RGBA", (big, big), (0, 0, 0, 0))
@@ -380,9 +568,8 @@ class CarouselPickerDialog:
             dr.ellipse(box, fill=(0, 0, 0, 40), outline=(255, 255, 255, 235), width=ring)
         resample = getattr(Image, "Resampling", Image).LANCZOS
         badge = layer.resize((d, d), resample)
-        out = img.convert("RGBA")
-        out.alpha_composite(badge, (out.width - d - margin, margin))
-        return out.convert("RGB")
+        cls._badge_cache[key] = badge
+        return badge
 
     def _make_eye_button(self, parent: tk.Widget, idx: int) -> None:
         """Floating circular 'view' button overlaid on the top-right of a thumbnail."""
@@ -421,13 +608,97 @@ class CarouselPickerDialog:
 
     def _preview(self, idx: int) -> None:
         if self.is_videos[idx]:
-            # We can't play the video natively, so jump straight to the right
-            # carousel slot on instagram.com. img_index is 1-based.
-            webbrowser.open(
-                f"https://www.instagram.com/p/{self.post.shortcode}/?img_index={idx + 1}"
-            )
+            self._toggle_play(idx)
             return
         self._show_image_preview(idx)
+
+    # ---- inline video ----
+
+    def _set_play_label(self, idx: int, text: str) -> None:
+        btn = self.play_buttons.get(idx)
+        if btn is not None:
+            try:
+                btn.configure(text=text)
+            except tk.TclError:
+                pass
+
+    def _toggle_play(self, idx: int) -> None:
+        """Play button: start this clip in its own thumbnail spot, or
+        pause/resume it if it's already the one playing."""
+        if self._player is not None and self._player_idx == idx:
+            self._player.toggle_pause()
+            self._set_play_label(idx, "▶  Play" if self._player.paused else "❚❚  Pause")
+            return
+        self._stop_video()
+        if self.video_fetcher is None or idx in self._video_jobs:
+            return
+        job: dict = {"path": None, "error": None, "done": False}
+        self._video_jobs[idx] = job
+        self._set_play_label(idx, "Loading…")
+
+        def work() -> None:
+            try:
+                job["path"] = self.video_fetcher(idx)
+            except Exception as e:  # noqa: BLE001
+                job["error"] = e
+            job["done"] = True
+
+        threading.Thread(target=work, daemon=True).start()
+        self._poll_video(idx)
+
+    def _poll_video(self, idx: int) -> None:
+        job = self._video_jobs.get(idx)
+        if job is None:
+            return
+        if not job["done"]:
+            try:
+                self.win.after(100, lambda: self._poll_video(idx))
+            except tk.TclError:
+                pass  # picker closed while loading
+            return
+        del self._video_jobs[idx]
+        self._set_play_label(idx, "▶  Play")
+        if job["error"] is not None or not self.win.winfo_exists():
+            self.hint_var.set(f"Couldn't load video {idx + 1}")
+            return
+        if not (AV_AVAILABLE and PIL_AVAILABLE) or idx >= len(self.thumbs):
+            # No inline decoder installed: use the PC's video player instead.
+            try:
+                open_with_default_app(job["path"])
+            except Exception:
+                self.hint_var.set(f"Couldn't play video {idx + 1}")
+            return
+        self._start_inline(idx, job["path"])
+
+    def _start_inline(self, idx: int, path: Path) -> None:
+        def on_frame(img) -> None:
+            photo = ImageTk.PhotoImage(self._with_check(img, idx in self.selected))
+            self.labels[idx].configure(image=photo)
+            self.photos[idx] = photo
+
+        def on_end() -> None:
+            player = self._player
+            if player is not None and player.error is not None:
+                self.hint_var.set(f"Couldn't play video {idx + 1}")
+            self._player = None
+            self._player_idx = None
+            self._set_play_label(idx, "▶  Play")
+            try:
+                self._render_thumb(idx)
+            except tk.TclError:
+                pass
+
+        self._player = InlineVideoPlayer(
+            self.labels[idx], path, size_fn=lambda: self.thumbs[idx].size,
+            on_frame=on_frame, on_end=on_end,
+        )
+        self._player_idx = idx
+        self._set_play_label(idx, "❚❚  Pause")
+        self._player.start()
+
+    def _stop_video(self) -> None:
+        if self._player is not None:
+            self._player.stop()
 
     def _show_image_preview(self, idx: int) -> None:
         top = tk.Toplevel(self.win)
@@ -884,6 +1155,7 @@ class App:
             save_json(CONFIG_PATH, self.cfg)
 
         self._build_ui()
+        clean_preview_dir()
         self._poll_log_queue()
         if not PIL_AVAILABLE:
             self.log("Pillow not installed — carousel picker disabled, will download all assets. Run: pip install Pillow")
@@ -1854,6 +2126,23 @@ class App:
             images.append(img.copy())
         return images
 
+    def _fetch_preview_video(self, post: Post, idx: int) -> Path:
+        """Save carousel child `idx`'s video to PREVIEW_DIR and return the path.
+        The video URL comes from the post data already loaded, so this is one
+        download from Instagram's CDN; a clip already on disk is reused."""
+        PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+        path = PREVIEW_DIR / f"{post.shortcode}_{idx + 1:02d}.mp4"
+        if path.exists() and path.stat().st_size > 0:
+            return path
+        node = list(post.get_sidecar_nodes())[idx]
+        if not node.is_video or not node.video_url:
+            raise RuntimeError("no video URL for this carousel item")
+        data = self.loader.context.get_raw(node.video_url).content
+        tmp = path.with_suffix(".part")
+        tmp.write_bytes(data)
+        tmp.replace(path)
+        return path
+
     def _show_picker(self, post: Post, pil_images: list, is_videos: list[bool]):
         """Worker-side blocking call. Returns ('download', [indices]) | ('skip', None) | ('cancel', None)."""
         result_holder: dict = {}
@@ -1861,7 +2150,8 @@ class App:
 
         def open_dialog():
             try:
-                dlg = CarouselPickerDialog(self.root, post, pil_images, is_videos)
+                dlg = CarouselPickerDialog(self.root, post, pil_images, is_videos,
+                                           video_fetcher=lambda i: self._fetch_preview_video(post, i))
                 result_holder["value"] = dlg.run()
             except Exception as e:
                 result_holder["value"] = ("skip", None)
