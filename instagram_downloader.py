@@ -754,7 +754,7 @@ class App:
         self.loader: Instaloader | None = None
         self.logged_in_user: str | None = None
         self.worker: threading.Thread | None = None
-        self.log_queue: queue.Queue[str] = queue.Queue()
+        self.log_queue: queue.Queue[tuple[str, str]] = queue.Queue()
 
         self.archived_collection_id: str | None = None
         self._archive_disabled_reason: str | None = None
@@ -1084,6 +1084,7 @@ class App:
         # Progress strip on top (always visible), then the live log below.
         activity_card = self._make_card(body, label="Progress / Log")
         activity_card.pack(fill="both", expand=True, pady=(CARD_GAP, 0))
+        self.activity_card = activity_card
         activity_body = self._card_body(activity_card)
 
         progress_row = tk.Frame(activity_body, bg=self._panel)
@@ -1096,12 +1097,32 @@ class App:
 
         tk.Frame(activity_body, bg=self._border, height=1).pack(fill="x", pady=(10, 0))
 
+        # Collapsible log: clicking the header row hides/shows the ScrolledText.
+        # Collapsed state is remembered in config.json across launches.
+        self.log_entry_count = 0
+        self.log_count_var = tk.StringVar(value="0 entries")
+        log_header = tk.Frame(activity_body, bg=self._panel, cursor="hand2")
+        log_header.pack(fill="x", pady=(8, 0))
+        self.log_chevron = tk.Label(log_header, text="▾", bg=self._panel, fg=self._mute,
+                                    font=("Segoe UI", 10), cursor="hand2")
+        self.log_chevron.pack(side="left")
+        log_title = tk.Label(log_header, text="Log", bg=self._panel, fg=self._ink,
+                             font=("Segoe UI Semibold", 10), cursor="hand2")
+        log_title.pack(side="left", padx=(4, 0))
+        log_count = tk.Label(log_header, textvariable=self.log_count_var, bg=self._panel,
+                             fg=self._mute2, font=("Segoe UI", 9), cursor="hand2")
+        log_count.pack(side="left", padx=(8, 0))
+        for w in (log_header, self.log_chevron, log_title, log_count):
+            w.bind("<Button-1>", lambda _e: self._toggle_log())
+
         self.log_widget = scrolledtext.ScrolledText(
             activity_body, height=10, wrap="word", state="disabled",
             font=("Consolas", 10), background=self._log_bg, foreground=self._log_fg,
             insertbackground=self._log_fg, borderwidth=0, relief="flat",
         )
-        self.log_widget.pack(fill="both", expand=True, pady=(10, 0))
+        self.log_widget.tag_configure("ts", foreground=self._mute2)
+        self.log_collapsed = False
+        self._set_log_collapsed(bool(self.cfg.get("log_collapsed", False)), persist=False)
 
         # Live updates: avatar follows the username dropdown, primary action
         # label follows mode + count so we can show "Download 12 new saved posts".
@@ -1149,19 +1170,47 @@ class App:
         self.root.after(0, fn)
 
     def log(self, msg: str) -> None:
-        self.log_queue.put(msg)
+        # Timestamp at call time (not drain time) so lines stay accurate even
+        # when the 100ms poller batches several messages from a worker thread.
+        self.log_queue.put((datetime.now().strftime("%H:%M:%S"), msg))
 
     def _poll_log_queue(self) -> None:
+        added = 0
         try:
             while True:
-                msg = self.log_queue.get_nowait()
+                ts, msg = self.log_queue.get_nowait()
                 self.log_widget.configure(state="normal")
+                self.log_widget.insert("end", ts + "  ", ("ts",))
                 self.log_widget.insert("end", msg + "\n")
                 self.log_widget.see("end")
                 self.log_widget.configure(state="disabled")
+                added += 1
         except queue.Empty:
             pass
+        if added:
+            self.log_entry_count += added
+            n = self.log_entry_count
+            self.log_count_var.set(f"{n} entr{'y' if n == 1 else 'ies'}")
         self.root.after(100, self._poll_log_queue)
+
+    def _toggle_log(self) -> None:
+        self._set_log_collapsed(not self.log_collapsed)
+
+    def _set_log_collapsed(self, collapsed: bool, *, persist: bool = True) -> None:
+        """Show/hide the log text. When collapsed, the activity card stops
+        expanding so the window doesn't keep an empty log-sized gap."""
+        self.log_collapsed = collapsed
+        if collapsed:
+            self.log_widget.pack_forget()
+            self.log_chevron.configure(text="▸")
+            self.activity_card.pack_configure(fill="x", expand=False)
+        else:
+            self.log_widget.pack(fill="both", expand=True, pady=(10, 0))
+            self.log_chevron.configure(text="▾")
+            self.activity_card.pack_configure(fill="both", expand=True)
+        if persist:
+            self.cfg["log_collapsed"] = collapsed
+            save_json(CONFIG_PATH, self.cfg)
 
     def _progress_indeterminate(self, label: str) -> None:
         def apply():
