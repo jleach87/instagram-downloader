@@ -64,7 +64,7 @@ Downloads end up as `YYYY-MM-DD.ext` in the chosen folder. Same-day collisions a
 
 ## Main window layout
 
-Cards, top to bottom: Account (avatar, dropdown, status, Log in / Remove), Download folder, Saved posts (Only new / All saved toggle, Recheck, primary Download button, secondary toolbar), Single post URL, Progress / Log. Card helpers are `_make_card` / `_card_body`; toolbar buttons come from `_toolbar_button`.
+A slim header strip sits above the cards: app name on the left, a flat **Reload app** utility button on the right. Cards, top to bottom: Account (avatar, dropdown, status, Log in / Remove), Download folder, Saved posts (Only new / All saved toggle, Recheck, primary Download button, secondary toolbar), Single post URL, Progress / Log. Card helpers are `_make_card` / `_card_body`; toolbar buttons come from `_toolbar_button`.
 
 The log is collapsible: click the **Log** header row (`_toggle_log`). Collapsed state persists in `config.json` as `log_collapsed`. Each line is prefixed with an `HH:MM:SS` timestamp captured when `log()` is called, not when the queue drains.
 
