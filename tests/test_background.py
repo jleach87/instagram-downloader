@@ -67,7 +67,7 @@ class FakeLoader:
 
 def _post(code, n=2, videos=()):
     nodes = [SimpleNamespace(display_url=f"{code}/{i}", is_video=i in videos) for i in range(n)]
-    return SimpleNamespace(shortcode=code, get_sidecar_nodes=lambda: iter(nodes))
+    return SimpleNamespace(shortcode=code, typename="GraphSidecar", get_sidecar_nodes=lambda: iter(nodes))
 
 
 @pytest.fixture

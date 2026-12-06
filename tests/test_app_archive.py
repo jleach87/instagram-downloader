@@ -194,7 +194,7 @@ def test_handle_post_mark_archived_skips_download(app, app_module, monkeypatch):
                            get_sidecar_nodes=lambda: [SimpleNamespace(is_video=False)] * 3)
     app._progress_indeterminate = lambda *a: None
     app._fetch_thumbnails = lambda nodes: [None] * len(nodes)
-    app._show_picker = lambda *a: ("mark_archived", None)
+    app._show_picker = lambda *a: ("mark_archived", None, {})
     marked = []
     app._mark_archived = marked.append
     app._download_one_subset = lambda *a: pytest.fail("should not download")
