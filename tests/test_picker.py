@@ -56,3 +56,19 @@ def test_toggle_updates_selection_and_button(picker_cls):
     dlg._toggle(2)
     assert dlg.selected == set()
     assert configured == {"text": "Download 0/8", "state": "disabled"}
+
+
+def test_shortcuts_ignore_missing_items_and_empty_download(picker_cls):
+    dlg = picker_cls.__new__(picker_cls)
+    dlg.originals = [None] * 3
+    toggled, downloads = [], []
+    dlg._toggle = toggled.append
+    dlg._on_download = lambda: downloads.append(True)
+    dlg.selected = set()
+    dlg._shortcut_toggle(1)
+    dlg._shortcut_toggle(5)  # key 6 on a 3-item post: nothing
+    dlg._shortcut_download()  # nothing selected: no-op
+    assert toggled == [1] and downloads == []
+    dlg.selected = {1}
+    dlg._shortcut_download()
+    assert downloads == [True]
