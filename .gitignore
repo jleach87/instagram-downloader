@@ -4,6 +4,7 @@
 # Personal per-machine state
 config.json
 downloaded.json
+avatars/
 
 # Claude Code local settings
 .claude/settings.local.json
