@@ -44,13 +44,15 @@ def test_toggle_updates_selection_and_button(picker_cls):
     configured = {}
     dlg = picker_cls.__new__(picker_cls)
     dlg.selected = set()
+    dlg.is_videos = [False] * 8
+    dlg._viewer = None
     dlg._render_thumb = rendered.append
     dlg.download_btn = SimpleNamespace(configure=lambda **kw: configured.update(kw))
 
     dlg._toggle(2)
     assert dlg.selected == {2} and rendered == [2]
-    assert configured == {"text": "Download selected (1)", "state": "normal"}
+    assert configured == {"text": "Download 1/8", "state": "normal"}
 
     dlg._toggle(2)
     assert dlg.selected == set()
-    assert configured == {"text": "Download selected (0)", "state": "disabled"}
+    assert configured == {"text": "Download 0/8", "state": "disabled"}
