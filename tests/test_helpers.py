@@ -178,3 +178,53 @@ def test_shortcode_regex_matches(app_module, url, code):
 ])
 def test_shortcode_regex_rejects(app_module, url):
     assert app_module.SHORTCODE_RE.search(url) is None
+
+
+# ---------- per-creator layout ----------
+
+@pytest.mark.parametrize("raw, expected", [
+    ("some.creator", "some.creator"),
+    ("", "_unknown creator"),
+    (None, "_unknown creator"),
+    ("trailing.", "trailing"),
+    ("CON", "CON_"),
+    ("a/b:c", "a_b_c"),
+])
+def test_creator_folder_name(app_module, raw, expected):
+    assert app_module.creator_folder_name(raw) == expected
+
+
+def test_rename_into_creator_folder(app_module, tmp_path):
+    out = tmp_path / "out"
+    temp = _make_temp(tmp_path, ["x_1.jpg", "x_2.jpg", "x_3.mp4"])
+    logs = []
+    moved = app_module.rename_and_cleanup(temp, date(2024, 5, 1), out, logs.append, owner="some.creator")
+    assert moved == 3
+    assert not temp.exists()
+    creator = out / "some.creator"
+    assert sorted(p.name for p in creator.iterdir()) == [
+        "some.creator - 2024-05-01-2.jpg",
+        "some.creator - 2024-05-01.jpg",
+        "some.creator - 2024-05-01.mp4",
+    ]
+    assert (creator / "some.creator - 2024-05-01.jpg").read_bytes() == b"x_1.jpg"
+    assert "  -> some.creator/some.creator - 2024-05-01.jpg" in logs
+    # Nothing lands loose in the download folder any more.
+    assert sorted(p.name for p in out.iterdir()) == ["some.creator"]
+
+
+def test_rename_creator_folder_avoids_existing(app_module, tmp_path):
+    out = tmp_path / "out"
+    (out / "c").mkdir(parents=True)
+    (out / "c" / "c - 2024-05-01.jpg").write_bytes(b"earlier")
+    temp = _make_temp(tmp_path, ["a.jpg"])
+    app_module.rename_and_cleanup(temp, date(2024, 5, 1), out, lambda m: None, owner="c")
+    assert (out / "c" / "c - 2024-05-01.jpg").read_bytes() == b"earlier"
+    assert (out / "c" / "c - 2024-05-01-2.jpg").read_bytes() == b"a.jpg"
+
+
+def test_rename_unknown_owner(app_module, tmp_path):
+    out = tmp_path / "out"
+    temp = _make_temp(tmp_path, ["a.jpg"])
+    app_module.rename_and_cleanup(temp, date(2024, 5, 1), out, lambda m: None, owner="")
+    assert (out / "_unknown creator" / "_unknown creator - 2024-05-01.jpg").exists()

@@ -61,7 +61,7 @@ Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carous
 
 ## File-naming convention
 
-Downloads end up as `YYYY-MM-DD.ext` in the chosen folder. Same-day collisions append `-2`, `-3`, ... Carousel children are renamed in batch by `rename_and_cleanup` after instaloader drops them into a `<shortcode>/` temp dir.
+Downloads end up as `<username>/<username> - YYYY-MM-DD.ext` under the chosen folder: one subfolder per creator (the post owner), date = post UTC date (`creator_folder_name` makes the username Windows-safe; no username → `_unknown creator`). Same-day collisions append `-2`, `-3`, ... History entries for downloads carry `owner`. Files saved before Dec 2026 are flat `YYYY-MM-DD.ext`. Carousel children are renamed in batch by `rename_and_cleanup` after instaloader drops them into a `<shortcode>/` temp dir.
 
 ## Main window layout
 
