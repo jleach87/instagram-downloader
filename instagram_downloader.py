@@ -1737,6 +1737,495 @@ class ReprocessDialog:
             cell["frame"].configure(highlightbackground=self.FOCUS if k == slot else self.BG)
 
 
+# ---------- duplicate finder (offline: review groups, recycle the extras) ----------
+
+DUP_HASH_BITS = 64
+DUP_NEAR_DISTANCE = 6  # max differing bits (of 64) for two dHashes to count as the same picture
+DUP_ASPECT_TOLERANCE = 0.08  # near-dupes must have about the same shape (a crop isn't a dupe)
+DUP_COLOR_DISTANCE = 12  # max mean difference (0-255) of 4x4 colour thumbnails; dHash alone is greyscale
+
+
+@dataclass
+class DupFile:
+    """One file in a duplicate group."""
+    path: Path
+    size: int
+    width: int = 0
+    height: int = 0
+
+    @property
+    def is_video(self) -> bool:
+        return self.path.suffix.lower() == ".mp4"
+
+    @property
+    def pixels(self) -> int:
+        return self.width * self.height
+
+
+def dhash(img, bits: int = 8) -> int:
+    """64-bit difference hash of a PIL image: survives re-encoding, resizing
+    and small edits, so the same photo saved twice hashes (nearly) the same."""
+    resample = getattr(Image, "Resampling", Image).LANCZOS
+    small = img.convert("L").resize((bits + 1, bits), resample)
+    px = small.tobytes()  # one byte per pixel in mode "L"
+    value = 0
+    for row in range(bits):
+        for col in range(bits):
+            left = px[row * (bits + 1) + col]
+            right = px[row * (bits + 1) + col + 1]
+            value = (value << 1) | (left > right)
+    return value
+
+
+def color_signature(img) -> bytes:
+    """A 4x4 RGB thumbnail (48 bytes). dHash only sees light/dark structure,
+    so two different photos with the same layout can collide; this catches it."""
+    resample = getattr(Image, "Resampling", Image).BOX
+    return img.convert("RGB").resize((4, 4), resample).tobytes()
+
+
+def color_distance(a: bytes, b: bytes) -> float:
+    return sum(abs(x - y) for x, y in zip(a, b)) / max(1, len(a))
+
+
+def _file_digest(path: Path) -> str:
+    import hashlib
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _first_frame(path: Path):
+    """A PIL image of a video's first frame, or None without PyAV / on error."""
+    if not AV_AVAILABLE:
+        return None
+    try:
+        with av.open(str(path)) as container:
+            for frame in container.decode(video=0):
+                return frame.to_image()
+    except Exception:  # noqa: BLE001 - unreadable video: exact matching only
+        return None
+    return None
+
+
+def find_duplicate_groups(root: Path, progress=None, cancel: threading.Event | None = None) -> list[list[DupFile]]:
+    """Groups of files under root (every subfolder, loose files too) that are
+    the same picture: byte-identical (SHA-1), or near-identical photos/videos
+    (dHash within DUP_NEAR_DISTANCE bits, the same shape and the same
+    colours). A video is only
+    compared with videos, a photo with photos. Each group runs best first
+    (most pixels, then biggest file). progress(done, total) is called as files
+    are read. Read-only: nothing is moved or deleted here."""
+    files = sorted((p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in MEDIA_EXTS),
+                   key=lambda p: str(p).lower())
+    entries: list[DupFile] = []
+    digests: list[str] = []
+    hashes: list[int | None] = []
+    colors: list[bytes] = []
+    for i, path in enumerate(files):
+        if cancel is not None and cancel.is_set():
+            return []
+        try:
+            entry = DupFile(path=path, size=path.stat().st_size)
+            digest = _file_digest(path)
+        except OSError:
+            continue
+        value = None
+        img = _first_frame(path) if entry.is_video else None
+        try:
+            if not entry.is_video:
+                with Image.open(path) as im:
+                    im.load()
+                    img = im.copy()
+            if img is not None:
+                entry.width, entry.height = img.size
+                value = dhash(img)
+                color = color_signature(img)
+        except Exception:  # noqa: BLE001 - unreadable image: exact matching only
+            value = None
+        entries.append(entry)
+        digests.append(digest)
+        hashes.append(value)
+        colors.append(color if value is not None else b"")
+        if progress is not None:
+            progress(i + 1, len(files))
+
+    parent = list(range(len(entries)))
+
+    def find(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    first_with: dict[str, int] = {}
+    for i, digest in enumerate(digests):
+        if digest in first_with:
+            union(first_with[digest], i)
+        else:
+            first_with[digest] = i
+    for i in range(len(entries)):
+        if hashes[i] is None:
+            continue
+        for j in range(i + 1, len(entries)):
+            if hashes[j] is None or entries[i].is_video != entries[j].is_video:
+                continue
+            if (hashes[i] ^ hashes[j]).bit_count() > DUP_NEAR_DISTANCE:
+                continue
+            ar_i = entries[i].width / max(1, entries[i].height)
+            ar_j = entries[j].width / max(1, entries[j].height)
+            if abs(ar_i - ar_j) > DUP_ASPECT_TOLERANCE * max(ar_i, ar_j):
+                continue
+            if color_distance(colors[i], colors[j]) > DUP_COLOR_DISTANCE:
+                continue
+            union(i, j)
+
+    groups: dict[int, list[DupFile]] = {}
+    for i, entry in enumerate(entries):
+        groups.setdefault(find(i), []).append(entry)
+    out = [sorted(g, key=lambda e: (e.pixels, e.size), reverse=True) for g in groups.values() if len(g) > 1]
+    out.sort(key=lambda g: str(g[0].path).lower())
+    return out
+
+
+def human_size(n: int) -> str:
+    for unit in ("bytes", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n} {unit}" if unit == "bytes" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} GB"
+
+
+def recycle_files(paths: list[Path], send=None) -> tuple[list[Path], list[tuple[Path, str]]]:
+    """Move files to the Recycle Bin (send2trash). Never a hard delete: with
+    no send2trash installed this raises instead of falling back to os.remove.
+    Returns (recycled, [(path, error)])."""
+    if send is None:
+        from send2trash import send2trash as send  # noqa: PLC0415 - optional dependency
+    done: list[Path] = []
+    failed: list[tuple[Path, str]] = []
+    for path in paths:
+        try:
+            send(str(path))
+            done.append(path)
+        except Exception as e:  # noqa: BLE001 - report each failure, carry on
+            failed.append((path, str(e)))
+    return done, failed
+
+
+def _send2trash_available() -> bool:
+    try:
+        import send2trash  # noqa: F401, PLC0415
+        return True
+    except ImportError:
+        return False
+
+
+class DuplicatesDialog:
+    """Offline duplicate review. Scans the download folder on a background
+    thread (`find_duplicate_groups`), then shows one group at a time side by
+    side with the picker's check circles: checked = KEEP. The largest file
+    starts checked; any number can be kept, at least one. "Recycle the rest"
+    asks first (count + size) and sends the un-kept files to the Recycle Bin
+    (`recycle_files`); nothing is deleted outright and downloaded.json is not
+    touched. Keys: 1–9 toggle keep, Enter recycle the rest, S skip group,
+    ←/→ previous/next group, F11 full screen, Esc leaves full screen / closes.
+    Click a thumbnail to toggle; "View" opens the file in the default app."""
+
+    BG = "#1c1c1c"
+    MIN_THUMB = (160, 190)
+    CELL_CHROME_H = 110  # name, details and View button under a thumb
+
+    def __init__(self, parent: tk.Tk, root_dir: Path, log, saved_geometry: dict | None = None,
+                 on_close=None, scanner=find_duplicate_groups) -> None:
+        self.root_dir = root_dir
+        self.log = log
+        self.on_close = on_close
+        self.groups: list[list[DupFile]] = []
+        self.index = 0
+        self.keep: set[int] = set()
+        self.photos: list = []
+        self.thumb_cache: dict[Path, object] = {}
+        self.thumb = self.MIN_THUMB
+        self._resize_job: str | None = None
+        self._cancel = threading.Event()
+        self.can_recycle = _send2trash_available()
+
+        self.win = tk.Toplevel(parent)
+        self.win.title(f"Find duplicates — {root_dir}")
+        self.win.configure(bg=self.BG)
+        self.win.minsize(820, 600)
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+
+        top = tk.Frame(self.win, bg=self.BG)
+        top.pack(fill="x", padx=16, pady=(12, 4))
+        self.title_var = tk.StringVar(value="Looking for duplicates…")
+        tk.Label(top, textvariable=self.title_var, bg=self.BG, fg="#e6e6e6",
+                 font=("Segoe UI Semibold", 12)).pack(side="left")
+        self.sub_var = tk.StringVar()
+        tk.Label(top, textvariable=self.sub_var, bg=self.BG, fg="#9a9a9a",
+                 font=("Segoe UI", 10)).pack(side="right")
+
+        bottom = tk.Frame(self.win, bg=self.BG)
+        bottom.pack(side="bottom", fill="x", padx=16, pady=(4, 14))
+        self.prev_btn = ttk.Button(bottom, text="‹", width=3, command=lambda: self.goto(self.index - 1))
+        self.prev_btn.pack(side="left")
+        self.next_btn = ttk.Button(bottom, text="›", width=3, command=lambda: self.goto(self.index + 1))
+        self.next_btn.pack(side="left", padx=(6, 0))
+        self.apply_btn = ttk.Button(bottom, text="Recycle the rest", style="Accent.TButton",
+                                    command=self.apply, cursor="hand2")
+        self.apply_btn.pack(side="left", padx=(14, 0))
+        self.skip_btn = ttk.Button(bottom, text="Skip group", command=self.skip, cursor="hand2")
+        self.skip_btn.pack(side="left", padx=(8, 0))
+        ttk.Button(bottom, text="Close", command=self.close, cursor="hand2").pack(side="right")
+        hint = ("Checked = keep  ·  click or 1–9 toggles  ·  Enter recycle the rest  ·  S skip  ·  "
+                "← → groups  ·  F11 full screen")
+        if not self.can_recycle:
+            hint = "send2trash isn't installed, so nothing can be recycled yet (pip install send2trash)"
+        tk.Label(bottom, text=hint, bg=self.BG, fg="#6f6f6f", font=("Segoe UI", 9)).pack(side="right", padx=12)
+
+        self.body = tk.Frame(self.win, bg=self.BG)
+        self.body.pack(fill="both", expand=True, padx=10, pady=6)
+        self.progress = ttk.Progressbar(self.body, mode="determinate", length=420)
+        self.progress.pack(pady=(160, 8))
+        self.progress_var = tk.StringVar(value="Reading files…")
+        tk.Label(self.body, textvariable=self.progress_var, bg=self.BG, fg="#9a9a9a",
+                 font=("Segoe UI", 10)).pack()
+
+        for i in range(9):
+            self.win.bind(f"<KeyPress-{i + 1}>", lambda _e, k=i: self.toggle(k))
+        self.win.bind("<Return>", lambda _e: self.apply())
+        for k in ("s", "S"):
+            self.win.bind(f"<KeyPress-{k}>", lambda _e: self.skip())
+        self.win.bind("<Left>", lambda _e: self.goto(self.index - 1))
+        self.win.bind("<Right>", lambda _e: self.goto(self.index + 1))
+        enable_fullscreen(self.win, on_escape=self.close)
+        if not apply_window_geometry(self.win, saved_geometry):
+            self.win.geometry("1120x820")
+        self._set_buttons(False)
+        self.win.lift()
+        self.win.focus_force()
+
+        def worker():
+            def progress(done, total):
+                self.win.after(0, lambda: self._on_progress(done, total))
+            try:
+                groups = scanner(root_dir, progress=progress, cancel=self._cancel)
+            except Exception as e:  # noqa: BLE001 - show it rather than hang on "Reading files"
+                groups, err = None, str(e)
+            else:
+                err = ""
+            if not self._cancel.is_set():
+                self.win.after(0, lambda: self._on_scanned(groups, err))
+        threading.Thread(target=worker, daemon=True).start()
+
+    # ---- scan ----
+
+    def _on_progress(self, done: int, total: int) -> None:
+        if not self.win.winfo_exists():
+            return
+        self.progress.configure(maximum=max(1, total), value=done)
+        self.progress_var.set(f"Reading files… {done:,} of {total:,}")
+
+    def _on_scanned(self, groups, err: str) -> None:
+        if not self.win.winfo_exists():
+            return
+        if groups is None:
+            self.title_var.set("Couldn't scan the folder")
+            self.progress_var.set(err)
+            return
+        self.groups = groups
+        files = sum(len(g) for g in groups)
+        self.log(f"Find duplicates: {len(groups)} group(s), {files} files, under {self.root_dir}")
+        for w in self.body.winfo_children():
+            w.destroy()
+        self.grid = tk.Frame(self.body, bg=self.BG)
+        self.grid.pack(fill="both", expand=True)
+        self.grid.bind("<Configure>", self._on_grid_configure)
+        self.goto(0)
+
+    # ---- groups ----
+
+    def goto(self, index: int) -> None:
+        if not self.groups:
+            self.title_var.set("No duplicates found")
+            self.sub_var.set("")
+            self._set_buttons(False)
+            if hasattr(self, "grid"):
+                for w in self.grid.winfo_children():
+                    w.destroy()
+                tk.Label(self.grid, text="Nothing to review.", bg=self.BG, fg="#9a9a9a",
+                         font=("Segoe UI", 11)).pack(pady=120)
+            return
+        if not 0 <= index < len(self.groups):
+            return
+        self.index = index
+        self.keep = {0}  # best (largest) first: keep it by default
+        self._draw()
+
+    def _set_buttons(self, on: bool) -> None:
+        state = "normal" if on else "disabled"
+        for b in (self.skip_btn, self.prev_btn, self.next_btn):
+            b.configure(state=state)
+        self.apply_btn.configure(state=state if self.can_recycle else "disabled")
+
+    def _draw(self) -> None:
+        group = self.groups[self.index]
+        for w in self.grid.winfo_children():
+            w.destroy()
+        self.photos = []
+        self.labels: list[tk.Label] = []
+        cols = len(group)
+        for c in range(max(cols, 1)):
+            self.grid.grid_columnconfigure(c, weight=1, uniform="dup")
+        for slot, item in enumerate(group):
+            cell = tk.Frame(self.grid, bg=self.BG)
+            cell.grid(row=0, column=slot, padx=8, pady=6, sticky="n")
+            lbl = tk.Label(cell, bg=self.BG, bd=0, cursor="hand2",
+                           width=self.thumb[0], height=self.thumb[1])
+            lbl.pack()
+            lbl.bind("<Button-1>", lambda _e, k=slot: self.toggle(k))
+            self.labels.append(lbl)
+            try:
+                where = str(item.path.relative_to(self.root_dir))
+            except ValueError:
+                where = str(item.path)
+            tk.Label(cell, text=f"{slot + 1}.  {where}", bg=self.BG, fg="#cfcfcf", font=("Segoe UI", 9),
+                     wraplength=self.thumb[0]).pack(pady=(6, 0))
+            dims = f"{item.width}×{item.height}" if item.width else "size unknown"
+            kind = "video  ·  " if item.is_video else ""
+            tk.Label(cell, text=f"{kind}{dims}  ·  {human_size(item.size)}", bg=self.BG, fg="#8a8a8a",
+                     font=("Segoe UI", 9)).pack()
+            ttk.Button(cell, text="⤢  View", style="Toolbar.TButton", cursor="hand2",
+                       command=lambda p=item.path: open_with_default_app(p)).pack(pady=(6, 0))
+            self._render(slot)
+        self._refresh_labels()
+        self._set_buttons(True)
+        self.prev_btn.configure(state="normal" if self.index > 0 else "disabled")
+        self.next_btn.configure(state="normal" if self.index < len(self.groups) - 1 else "disabled")
+
+    def _thumb_image(self, item: DupFile):
+        if item.path not in self.thumb_cache:
+            self.thumb_cache[item.path] = library_thumbnail(SimpleNamespace(path=item.path, is_video=item.is_video),
+                                                            (1200, 1200))
+        img = self.thumb_cache[item.path].copy()
+        img.thumbnail(self.thumb)
+        return img
+
+    def _render(self, slot: int) -> None:
+        item = self.groups[self.index][slot]
+        img = CarouselPickerDialog._with_check(self._thumb_image(item), slot in self.keep)
+        photo = ImageTk.PhotoImage(img)
+        while len(self.photos) <= slot:
+            self.photos.append(None)
+        self.photos[slot] = photo
+        self.labels[slot].configure(image=photo)
+
+    def _refresh_labels(self) -> None:
+        group = self.groups[self.index]
+        drop = [g for i, g in enumerate(group) if i not in self.keep]
+        self.title_var.set(f"Duplicate group {self.index + 1} of {len(self.groups)}  ·  "
+                           f"keeping {len(self.keep)} of {len(group)}")
+        self.sub_var.set(f"{len(drop)} to recycle ({human_size(sum(g.size for g in drop))})" if drop
+                         else "keeping all")
+        self.apply_btn.configure(text=f"Recycle the rest ({len(drop)})" if drop else "Keep all")
+
+    def toggle(self, slot: int) -> None:
+        if not self.groups or not 0 <= slot < len(self.groups[self.index]):
+            return
+        self.keep.symmetric_difference_update({slot})
+        self._render(slot)
+        self._refresh_labels()
+
+    def kept_and_dropped(self) -> tuple[list[DupFile], list[DupFile]]:
+        group = self.groups[self.index]
+        return ([g for i, g in enumerate(group) if i in self.keep],
+                [g for i, g in enumerate(group) if i not in self.keep])
+
+    def skip(self) -> None:
+        if self.groups:
+            self._next_group(remove=False)
+
+    def apply(self, confirm=None) -> None:
+        if not self.groups or str(self.apply_btn.cget("state")) == "disabled":
+            return
+        kept, drop = self.kept_and_dropped()
+        if not kept:
+            messagebox.showinfo("Find duplicates", "Keep at least one file in the group.", parent=self.win)
+            return
+        if not drop:
+            self._next_group(remove=True)
+            return
+        size = human_size(sum(d.size for d in drop))
+        ask = confirm or (lambda msg: messagebox.askyesno("Recycle duplicates", msg, parent=self.win))
+        names = "\n".join(f"  {d.path.name}" for d in drop[:6]) + ("\n  …" if len(drop) > 6 else "")
+        if not ask(f"Move {len(drop)} file(s), {size}, to the Recycle Bin?\n\n{names}\n\n"
+                   "You can restore them from the Recycle Bin."):
+            return
+        done, failed = recycle_files([d.path for d in drop])
+        for p in done:
+            self.log(f"Find duplicates: recycled {p.relative_to(self.root_dir) if p.is_relative_to(self.root_dir) else p}")
+        for p, err in failed:
+            self.log(f"Find duplicates: couldn't recycle {p.name}: {err}")
+        if failed:
+            messagebox.showwarning("Find duplicates", f"{len(failed)} file(s) couldn't be recycled; see the log.",
+                                   parent=self.win)
+            gone = set(done)
+            self.groups[self.index] = [g for g in self.groups[self.index] if g.path not in gone]
+            if len(self.groups[self.index]) > 1:
+                self.goto(self.index)
+                return
+        self._next_group(remove=True)
+
+    def _next_group(self, remove: bool) -> None:
+        if remove:
+            del self.groups[self.index]
+            if self.index >= len(self.groups):
+                self.index = max(0, len(self.groups) - 1)
+            self.goto(self.index)
+        elif self.index < len(self.groups) - 1:
+            self.goto(self.index + 1)
+        else:
+            self.title_var.set(f"Last group ({len(self.groups)} left unreviewed or skipped)")
+
+    # ---- window ----
+
+    def _on_grid_configure(self, e) -> None:
+        if self._resize_job is not None:
+            self.win.after_cancel(self._resize_job)
+        self._resize_job = self.win.after(120, lambda: self._apply_size(e.width, e.height))
+
+    def thumb_box_for(self, width: int, height: int, count: int) -> tuple[int, int]:
+        """Thumbnail box for `count` files side by side in width x height."""
+        w = width // max(1, count) - 2 * 8
+        h = height - 2 * 6 - self.CELL_CHROME_H
+        return max(self.MIN_THUMB[0], w), max(self.MIN_THUMB[1], h)
+
+    def _apply_size(self, width: int, height: int) -> None:
+        self._resize_job = None
+        if not self.groups:
+            return
+        box = self.thumb_box_for(width, height, len(self.groups[self.index]))
+        if abs(box[0] - self.thumb[0]) < 8 and abs(box[1] - self.thumb[1]) < 8:
+            return
+        self.thumb = box
+        self._draw()  # keeps the current keep/recycle choices
+
+    def close(self) -> None:
+        self._cancel.set()
+        geom = capture_window_geometry(self.win)
+        if geom and self.on_close is not None:
+            self.on_close(geom)
+        self.win.destroy()
+
+
 class RecentDownloadsDialog:
     """Read-only modal listing recent download-log entries (shortcode, time, archive status)."""
 
@@ -2411,6 +2900,9 @@ class App:
         self.change_btn.pack(side="left", padx=(8, 0))
         self.reprocess_btn = ttk.Button(folder_row, text="Re-process", command=self.on_reprocess, cursor="hand2")
         self.reprocess_btn.pack(side="left", padx=(8, 0))
+        self.dupes_btn = ttk.Button(folder_row, text="Find duplicates", command=self.on_find_duplicates,
+                                    cursor="hand2")
+        self.dupes_btn.pack(side="left", padx=(8, 0))
 
         # ---------- Saved-posts card ----------
         saved_card = self._make_card(body, label="Saved posts")
@@ -2541,6 +3033,8 @@ class App:
         "test_btn": "Run the full download + archive on just one saved post you haven't "
                     "downloaded yet, to check archiving works.",
         "review_btn": "Show your last 10 downloads and whether each one was archived.",
+        "dupes_btn": "Find photos and videos saved more than once and pick which copies to keep. "
+                     "The rest go to the Recycle Bin. Works without logging in.",
         "reprocess_btn": "Tag photos you've already downloaded, 8 at a time, without logging "
                          "in. Tagging renames the file to date - tag - creator. Nothing is deleted.",
         "reload_btn": "Restart the app. Asks first if a download is running.",
@@ -2584,6 +3078,7 @@ class App:
         self.retry_archive_btn.configure(state=login_only)
         self.review_skipped_btn.configure(state=state)
         self.reprocess_btn.configure(state="normal" if folder_ok and PIL_AVAILABLE else "disabled")
+        self.dupes_btn.configure(state="normal" if folder_ok and PIL_AVAILABLE else "disabled")
 
     # ---------- thread-safe UI helpers ----------
 
@@ -2938,6 +3433,18 @@ class App:
             save_json(CONFIG_PATH, self.cfg)
         ReprocessDialog(self.root, folder, self._tag_names(), self.log,
                         saved_geometry=self.cfg.get("reprocess_geometry"), on_close=remember)
+
+    def on_find_duplicates(self) -> None:
+        """Open the offline duplicate review on the download folder."""
+        folder = Path(self.folder_var.get())
+        if not self.folder_var.get() or not folder.is_dir():
+            messagebox.showinfo("Find duplicates", "Pick an existing download folder first.", parent=self.root)
+            return
+        def remember(geom: dict) -> None:
+            self.cfg["duplicates_geometry"] = geom
+            save_json(CONFIG_PATH, self.cfg)
+        DuplicatesDialog(self.root, folder, self.log,
+                         saved_geometry=self.cfg.get("duplicates_geometry"), on_close=remember)
 
     def on_review_recent(self) -> None:
         RecentDownloadsDialog(self.root, self.history[-10:]).run()
