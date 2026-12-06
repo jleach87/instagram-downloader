@@ -783,6 +783,8 @@ class App:
         for widget in ("TLabel", "TButton", "TEntry", "TRadiobutton", "TCheckbutton", "TLabelframe.Label"):
             style.configure(widget, font=ui_font)
         style.configure("Accent.TButton", font=ui_font_bold)
+        # Smaller rounded buttons for the secondary toolbar (same look as Remove).
+        style.configure("Toolbar.TButton", font=("Segoe UI", 9))
         style.configure("Status.TLabel", font=ui_font_bold)
         # Slimmer progress bar — lives in a status strip now, not its own row.
         style.configure("TProgressbar", thickness=6)
@@ -885,58 +887,23 @@ class App:
         )
 
     def _build_segmented(self, parent: tk.Widget, options: list[tuple[str, str]]) -> tk.Frame:
-        """Render `self.mode_var` as a segmented control. `options` is [(value, label), ...]."""
-        seg = tk.Frame(
-            parent, bg="#0f0f0f", padx=3, pady=3,
-            highlightthickness=1, highlightbackground=self._border,
-        )
-        self._mode_buttons: dict[str, tk.Button] = {}
-
-        def repaint() -> None:
-            current = self.mode_var.get()
-            for value, btn in self._mode_buttons.items():
-                if value == current:
-                    btn.configure(bg=self._accent_bg, fg=self._ink, activebackground=self._accent_bg)
-                else:
-                    btn.configure(bg="#0f0f0f", fg=self._mute, activebackground=self._panel2)
-
-        def select(value: str) -> None:
-            self.mode_var.set(value)
-            repaint()
-
+        """Render `self.mode_var` as a pair of rounded toggle buttons.
+        `options` is [(value, label), ...]. sv_ttk's Toggle.TButton style
+        shows the selected one in the accent colour."""
+        seg = tk.Frame(parent, bg=self._panel)
+        self._mode_buttons: dict[str, ttk.Radiobutton] = {}
         for value, label in options:
-            btn = tk.Button(
-                seg, text=label, bd=0, padx=16, pady=5,
-                bg="#0f0f0f", fg=self._mute,
-                activebackground=self._panel2, activeforeground=self._ink,
-                font=("Segoe UI", 10), cursor="hand2",
-                command=lambda v=value: select(v),
+            btn = ttk.Radiobutton(
+                seg, text=label, value=value, variable=self.mode_var,
+                style="Toggle.TButton", cursor="hand2",
             )
-            btn.pack(side="left", padx=1)
+            btn.pack(side="left", padx=(0, 6))
             self._mode_buttons[value] = btn
-        repaint()
-        # Repaint if the var changes from somewhere else.
-        self.mode_var.trace_add("write", lambda *_: repaint())
         return seg
 
-    def _toolbar_button(self, parent: tk.Widget, text: str, command) -> tk.Button:
-        """Flat, muted button used in the secondary toolbar at the bottom of the saved card."""
-        btn = tk.Button(
-            parent, text=text, command=command, bd=0,
-            bg=self._panel, fg=self._mute,
-            activebackground=self._panel2, activeforeground=self._ink,
-            disabledforeground=self._mute2,
-            font=("Segoe UI", 9), padx=10, pady=6, cursor="hand2",
-            highlightthickness=0, relief="flat",
-        )
-        def on_enter(_e):
-            if btn["state"] != "disabled":
-                btn.configure(bg=self._panel2, fg=self._ink)
-        def on_leave(_e):
-            btn.configure(bg=self._panel, fg=self._mute)
-        btn.bind("<Enter>", on_enter)
-        btn.bind("<Leave>", on_leave)
-        return btn
+    def _toolbar_button(self, parent: tk.Widget, text: str, command) -> ttk.Button:
+        """Small rounded button used in the secondary toolbar at the bottom of the saved card."""
+        return ttk.Button(parent, text=text, command=command, style="Toolbar.TButton", cursor="hand2")
 
     def _build_ui(self) -> None:
         # All state vars first so helpers can reference them.
@@ -1026,19 +993,11 @@ class App:
         meta_row.pack(fill="x")
         seg = self._build_segmented(meta_row, [("only_new", "Only new"), ("all", "All saved")])
         seg.pack(side="left")
-        # check_btn still exists for _refresh_button_state, but presented as a text link.
         meta_right = tk.Frame(meta_row, bg=self._panel)
         meta_right.pack(side="right")
         tk.Label(meta_right, textvariable=self.count_var, bg=self._panel, fg=self._mute,
                  font=("Segoe UI", 10)).pack(side="left", padx=(0, 10))
-        self.check_btn = tk.Button(
-            meta_right, text="Recheck", command=self.on_check_counts,
-            bd=0, bg=self._panel, fg=self._accent,
-            activebackground=self._panel, activeforeground="#7ab9ff",
-            disabledforeground=self._mute2,
-            font=("Segoe UI", 10, "underline"), cursor="hand2",
-            highlightthickness=0, relief="flat",
-        )
+        self.check_btn = ttk.Button(meta_right, text="Recheck", command=self.on_check_counts, cursor="hand2")
         self.check_btn.pack(side="left")
 
         # Primary action button.
@@ -1053,13 +1012,13 @@ class App:
         toolbar = tk.Frame(saved_body, bg=self._panel)
         toolbar.pack(fill="x", pady=(8, 0))
         self.retry_archive_btn = self._toolbar_button(toolbar, "⟲  Retry archive failures", self.on_retry_archive)
-        self.retry_archive_btn.pack(side="left")
+        self.retry_archive_btn.pack(side="left", padx=(0, 6))
         self.review_skipped_btn = self._toolbar_button(toolbar, "↩  Review skipped", self.on_review_skipped)
-        self.review_skipped_btn.pack(side="left")
+        self.review_skipped_btn.pack(side="left", padx=(0, 6))
         self.test_btn = self._toolbar_button(toolbar, "⏵  Test archive", self.on_test_archive)
-        self.test_btn.pack(side="left")
+        self.test_btn.pack(side="left", padx=(0, 6))
         self.review_btn = self._toolbar_button(toolbar, "📜  Recent downloads", self.on_review_recent)
-        self.review_btn.pack(side="left")
+        self.review_btn.pack(side="left", padx=(0, 6))
         # Reload anchored to the right of the toolbar.
         self._toolbar_button(toolbar, "⟳  Reload app", self.on_relaunch).pack(side="right")
 
@@ -1069,14 +1028,8 @@ class App:
         url_body = self._card_body(url_card)
         url_row = tk.Frame(url_body, bg=self._panel)
         url_row.pack(fill="x")
-        url_entry = tk.Entry(
-            url_row, textvariable=self.url_var,
-            bg="#0f0f0f", fg=self._ink, bd=0, relief="flat",
-            insertbackground=self._ink, font=("Consolas", 10),
-            highlightthickness=1, highlightbackground=self._border, highlightcolor=self._accent,
-        )
-        url_entry.configure()
-        url_entry.pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 8))
+        url_entry = ttk.Entry(url_row, textvariable=self.url_var, font=("Consolas", 10))
+        url_entry.pack(side="left", fill="x", expand=True, ipady=3, padx=(0, 8))
         self.fetch_btn = ttk.Button(url_row, text="Fetch", command=self.on_fetch_url, style="Accent.TButton")
         self.fetch_btn.pack(side="left")
 
