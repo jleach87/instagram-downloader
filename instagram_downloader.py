@@ -25,7 +25,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
 
 import sv_ttk
-from instaloader import Instaloader, Post, Profile
+from instaloader import Instaloader, Post
 
 import archive_api
 
@@ -48,6 +48,9 @@ DOWNLOADED_PATH = SCRIPT_DIR / "downloaded.json"
 MEDIA_EXTS = {".jpg", ".jpeg", ".png", ".mp4"}
 SHORTCODE_RE = re.compile(r"instagram\.com/(?:p|reel|tv)/([A-Za-z0-9_-]+)")
 ARCHIVED_COLLECTION_NAME = "Archived"
+# After Instagram says feedback_required / checkpoint / 429, wait this long
+# before the app will hit it again without asking first.
+BLOCK_COOLDOWN_SECS = 60 * 60
 
 
 def load_json(path: Path, default):
@@ -831,6 +834,66 @@ class App:
         self.cfg.setdefault("accounts", {}).setdefault(username, {})["archived_collection_id"] = cid
         save_json(CONFIG_PATH, self.cfg)
 
+    # ---------- Instagram back-off ----------
+
+    def _blocked_until(self, username: str) -> float:
+        acct = self.cfg.get("accounts", {}).get(username, {}) or {}
+        try:
+            return float(acct.get("blocked_until") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _note_instagram_block(self, err: BaseException) -> None:
+        """Record a back-off for the current account, explain it, and tell the user.
+        Called from worker threads; UI work goes through _ui."""
+        user = self.logged_in_user or ""
+        until = time.time() + BLOCK_COOLDOWN_SECS
+        if user:
+            self.cfg.setdefault("accounts", {}).setdefault(user, {})["blocked_until"] = until
+            save_json(CONFIG_PATH, self.cfg)
+        resume_at = datetime.fromtimestamp(until).strftime("%H:%M")
+        self.log(f"Instagram pushed back: {err}")
+        self.log(
+            f"Stopped this run so we don't keep hammering Instagram. Wait until at least {resume_at} "
+            "before trying again. If it keeps happening, open the Instagram app on your phone, "
+            "check for a security prompt or 'we restrict certain activity' notice, and confirm it's you."
+        )
+        self._progress_reset()
+        self._ui(lambda: messagebox.showwarning(
+            "Instagram asked us to slow down",
+            "Instagram refused a request (\"feedback_required\" or similar). This is Instagram "
+            "rate-limiting or flagging the account, so the run was stopped.\n\n"
+            f"Wait until at least {resume_at} before trying again. If it persists, open the "
+            "Instagram app, clear any security prompt, then log in here again.",
+            parent=self.root,
+        ))
+
+    def _confirm_not_cooling_down(self) -> bool:
+        """If Instagram pushed back recently, ask before sending more requests."""
+        user = self.logged_in_user or ""
+        remaining = self._blocked_until(user) - time.time()
+        if remaining <= 0:
+            return True
+        mins = max(1, math.ceil(remaining / 60))
+        return messagebox.askyesno(
+            "Instagram asked us to slow down",
+            f"Instagram pushed back on @{user} recently. Waiting about {mins} more minute(s) "
+            "is the safe move; retrying early can extend the block.\n\nTry anyway?",
+            default="no",
+            parent=self.root,
+        )
+
+    def _iter_saved_posts(self):
+        """Saved posts as instaloader Post objects, via the web saved feed
+        (instaloader's own get_saved_posts() now gets feedback_required)."""
+        assert self.loader is not None and self.logged_in_user is not None
+        context = self.loader.context
+        for media in archive_api.iter_saved_media(self._session(), self.logged_in_user):
+            try:
+                yield Post.from_iphone_struct(context, media)
+            except (KeyError, TypeError) as e:
+                self.log(f"  skipping saved item {media.get('code', '?')}: unrecognised shape ({e})")
+
     # ---------- UI helpers ----------
 
     def _make_card(self, parent: tk.Widget, *, label: str | None = None) -> tk.Frame:
@@ -1362,7 +1425,7 @@ class App:
         if self.worker and self.worker.is_alive():
             messagebox.showinfo("Busy", "Another operation is in progress.")
             return False
-        return True
+        return self._confirm_not_cooling_down()
 
     def on_check_counts(self) -> None:
         if not self._preflight(require_folder=False):
@@ -1401,8 +1464,11 @@ class App:
             try:
                 fn()
             except Exception as e:
-                self.log(f"ERROR: {e}")
-                self._progress_reset()
+                if archive_api.is_block_error(e):
+                    self._note_instagram_block(e)
+                else:
+                    self.log(f"ERROR: {e}")
+                    self._progress_reset()
             finally:
                 self._ui(self._refresh_button_state)
                 self._ui(lambda: self.login_btn.configure(state="normal"))
@@ -1621,10 +1687,9 @@ class App:
         assert self.loader is not None and self.logged_in_user is not None
         self.log("Checking saved-posts counts...")
         self._progress_indeterminate("Counting saved posts...")
-        profile = Profile.from_username(self.loader.context, self.logged_in_user)
-        all_posts = list(profile.get_saved_posts())
-        total = len(all_posts)
-        new = sum(1 for p in all_posts if p.shortcode not in self.downloaded)
+        shortcodes = [m["code"] for m in archive_api.iter_saved_media(self._session(), self.logged_in_user)]
+        total = len(shortcodes)
+        new = sum(1 for sc in shortcodes if sc not in self.downloaded)
         self._progress_reset()
         self._ui(lambda: self.count_var.set(f"{new} new of {total} total saved"))
         self.log(f"Check: {new} new of {total} total saved.")
@@ -1635,10 +1700,9 @@ class App:
         out_dir.mkdir(parents=True, exist_ok=True)
         self.log("Test: running the full download flow on the first saved post...")
         self._progress_indeterminate("Finding a saved post to test with...")
-        profile = Profile.from_username(self.loader.context, self.logged_in_user)
         post = None
         skipped_already = 0
-        for candidate in profile.get_saved_posts():
+        for candidate in self._iter_saved_posts():
             if candidate.shortcode in self.downloaded:
                 skipped_already += 1
                 continue
@@ -1673,6 +1737,8 @@ class App:
                 f"Verify in Instagram -> Saved -> Collections -> {ARCHIVED_COLLECTION_NAME}."
             )
         except Exception as e:
+            if archive_api.is_block_error(e):
+                raise
             self._progress_reset()
             self.log(f"Test FAILED: {e}")
 
@@ -1772,8 +1838,7 @@ class App:
 
         self.log(f"Fetching saved posts ({mode})...")
         self._progress_indeterminate("Starting...")
-        profile = Profile.from_username(self.loader.context, self.logged_in_user)
-        posts_iter = profile.get_saved_posts()
+        posts_iter = self._iter_saved_posts()
 
         prefetcher = ThumbnailPrefetcher(self.loader, self.log, max_ahead=3, max_dim=1080) if PIL_AVAILABLE else None
         bg_downloader = BackgroundDownloader(self.log, maxsize=3)
@@ -1783,6 +1848,7 @@ class App:
         skipped_already = 0
         exhausted = False
         producer_stop = False
+        producer_error: BaseException | None = None
 
         def _pull_one():
             """Pull the next eligible post (filtered by mode) from the generator.
@@ -1802,7 +1868,13 @@ class App:
 
         # Synchronously pull post #1 so we can enqueue it to the prefetcher *first* —
         # its thumbnails should win the race against #2 and #3.
-        first = _pull_one()
+        try:
+            first = _pull_one()
+        except BaseException:
+            bg_downloader.stop_and_drain()
+            if prefetcher is not None:
+                prefetcher.cancel()
+            raise
         if first is None:
             with state_cv:
                 final_skipped = skipped_already
@@ -1820,14 +1892,23 @@ class App:
         def _producer():
             """Keep the lookahead topped up to LOOKAHEAD posts ahead so the main
             worker never blocks on _pull_one() between posts."""
-            nonlocal exhausted
+            nonlocal exhausted, producer_error
             while True:
                 with state_cv:
                     while not producer_stop and len(lookahead) >= LOOKAHEAD:
                         state_cv.wait()
                     if producer_stop:
                         return
-                p = _pull_one()
+                try:
+                    p = _pull_one()
+                except Exception as e:
+                    # Without this the thread dies silently and the main loop
+                    # waits forever for a post that never comes.
+                    with state_cv:
+                        producer_error = e
+                        exhausted = True
+                        state_cv.notify_all()
+                    return
                 if p is None:
                     with state_cv:
                         exhausted = True
@@ -1867,6 +1948,8 @@ class App:
                     try:
                         outcome = self._handle_post(post, out_dir, prefetcher=prefetcher, bg_downloader=bg_downloader)
                     except Exception as e:
+                        if archive_api.is_block_error(e):
+                            raise  # stop the whole run; the worker wrapper explains and backs off
                         self.log(f"  failed {post.shortcode}: {e}")
                         outcome = "error"
                     if prefetcher is not None:
@@ -1891,6 +1974,8 @@ class App:
                 with state_cv:
                     producer_stop = True
                     state_cv.notify_all()
+            if producer_error is not None and not cancelled:
+                raise producer_error
 
             with state_cv:
                 final_skipped = skipped_already
