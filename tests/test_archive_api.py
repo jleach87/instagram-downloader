@@ -1,6 +1,7 @@
 """archive_api: Instagram saved-collection HTTP layer, with HTTP mocked."""
 from __future__ import annotations
 
+import pytest
 import requests
 
 import archive_api as api
@@ -243,3 +244,76 @@ def test_unsave_rate_limit_reported(fake_session, fake_response):
                                 fake_response(500, text="err")])
     ok, reason = api.remove_from_saved(s, USER, MID)
     assert not ok and reason.startswith(api.RATE_LIMIT_MARKER)
+
+
+# ---------- block detection ----------
+
+@pytest.mark.parametrize("text", [
+    '400 Bad Request - "fail" status, message "feedback_required" when accessing https://www.instagram.com/graphql/query',
+    "checkpoint_required",
+    "challenge_required",
+    "429 Too Many Requests when accessing ...",
+    f"{api.RATE_LIMIT_MARKER} (collection edit POST 302 -> login)",
+])
+def test_is_block_error_true(text):
+    assert api.is_block_error(RuntimeError(text))
+    assert api.is_block_error(text)
+
+
+def test_is_block_error_false():
+    assert not api.is_block_error(RuntimeError("404 Not Found"))
+    assert api.is_block_error(api.InstagramBlockedError("anything"))
+
+
+# ---------- iter_saved_media ----------
+
+def _media(code, media_type=1):
+    return {"code": code, "pk": "1", "media_type": media_type}
+
+
+def test_iter_saved_media_pages_and_sleeps(fake_session, fake_response):
+    s = _session(fake_session, [
+        fake_response(200, {"status": "ok", "items": [{"media": _media("A")}, {"media": _media("B")}],
+                            "more_available": True, "next_max_id": "NEXT"}),
+        fake_response(200, {"status": "ok", "items": [{"media": _media("C")}],
+                            "more_available": False, "next_max_id": None}),
+    ])
+    sleeps = []
+    codes = [m["code"] for m in api.iter_saved_media(s, USER, page_delay=1.5, sleep=sleeps.append)]
+    assert codes == ["A", "B", "C"]
+    assert sleeps == [1.5]
+    assert s.calls[0].url == api.SAVED_FEED_URL
+    assert s.calls[0].params == {}
+    assert s.calls[1].params == {"max_id": "NEXT"}
+    assert s.calls[0].allow_redirects is False
+    assert s.calls[0].headers["X-IG-App-ID"] == api.IG_APP_ID
+
+
+def test_iter_saved_media_feedback_required(fake_session, fake_response):
+    s = _session(fake_session, [
+        fake_response(400, {"status": "fail", "message": "feedback_required"}),
+    ])
+    with pytest.raises(api.InstagramBlockedError, match="feedback_required"):
+        list(api.iter_saved_media(s, USER, sleep=lambda _: None))
+
+
+def test_iter_saved_media_429(fake_session, fake_response):
+    s = _session(fake_session, [fake_response(429, text="slow down")])
+    with pytest.raises(api.InstagramBlockedError):
+        list(api.iter_saved_media(s, USER, sleep=lambda _: None))
+
+
+def test_iter_saved_media_login_redirect(fake_session, fake_response):
+    s = _session(fake_session, [
+        fake_response(302, headers={"Location": "https://www.instagram.com/accounts/login/?next=/"}),
+    ])
+    with pytest.raises(api.InstagramBlockedError, match="302"):
+        list(api.iter_saved_media(s, USER, sleep=lambda _: None))
+
+
+def test_iter_saved_media_other_error_is_not_a_block(fake_session, fake_response):
+    s = _session(fake_session, [fake_response(500, text="oops")])
+    with pytest.raises(RuntimeError) as exc:
+        list(api.iter_saved_media(s, USER, sleep=lambda _: None))
+    assert not isinstance(exc.value, api.InstagramBlockedError)
+    assert not api.is_block_error(exc.value)

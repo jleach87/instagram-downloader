@@ -9,7 +9,8 @@ path turned out to hang/timeout for this account.
 """
 from __future__ import annotations
 
-from typing import Any
+import time
+from typing import Any, Callable, Iterator
 
 import requests
 
@@ -22,6 +23,31 @@ BASE = "https://www.instagram.com"
 
 # Distinct error prefix the GUI can detect to trigger backoff / abort behavior.
 RATE_LIMIT_MARKER = "rate-limited or session stale"
+
+# Instagram's "stop what you're doing" answers. instaloader raises
+# AbortDownloadException with one of these in the text; our own calls raise
+# InstagramBlockedError. Either way the right response is to stop and wait,
+# never to retry straight away.
+BLOCK_MESSAGES = ("feedback_required", "checkpoint_required", "challenge_required")
+
+SAVED_FEED_URL = f"{BASE}/api/v1/feed/saved/posts/"
+
+
+class InstagramBlockedError(Exception):
+    """Instagram refused a request in a way that means "back off"."""
+
+
+def is_block_error(err: BaseException | str) -> bool:
+    """True if an exception (or its text) is Instagram telling us to back off:
+    feedback/checkpoint/challenge_required, HTTP 429, or our login-redirect marker."""
+    if isinstance(err, InstagramBlockedError):
+        return True
+    text = str(err)
+    if any(m in text for m in BLOCK_MESSAGES):
+        return True
+    if "429" in text and "Too Many Requests" in text:
+        return True
+    return RATE_LIMIT_MARKER in text
 
 
 def _is_login_redirect(resp) -> bool:
@@ -190,3 +216,49 @@ def remove_from_saved(
     if saw_rate_limit:
         return False, f"{RATE_LIMIT_MARKER} (unsave POST 302 -> login)"
     return False, f"web unsave failed: {last_err}"
+
+
+def iter_saved_media(
+    session: requests.Session,
+    logged_in_user: str,
+    page_delay: float = 2.0,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Iterator[dict[str, Any]]:
+    """Yield the raw media dict of every saved post, newest first.
+
+    Uses the web app's own saved feed (/api/v1/feed/saved/posts/), paging with
+    next_max_id. This replaces instaloader's Profile.get_saved_posts(), whose
+    legacy graphql/query hash Instagram now answers with 400 feedback_required
+    for logged-in sessions (still true in instaloader 4.16.1).
+
+    Pauses `page_delay` seconds between pages so a full walk of a large saved
+    list doesn't look like a burst. Raises InstagramBlockedError when Instagram
+    says to back off, RuntimeError for any other unexpected answer.
+    """
+    headers = _browser_headers(session, logged_in_user)
+    max_id: str | None = None
+    while True:
+        params = {"max_id": max_id} if max_id else {}
+        resp = session.get(SAVED_FEED_URL, params=params, headers=headers, timeout=20, allow_redirects=False)
+        if _is_login_redirect(resp):
+            raise InstagramBlockedError(f"{RATE_LIMIT_MARKER} (saved feed 302 -> login)")
+        try:
+            body = resp.json()
+        except Exception:
+            body = None
+        message = (body or {}).get("message") if isinstance(body, dict) else None
+        if resp.status_code == 429:
+            raise InstagramBlockedError(f"saved feed returned 429 Too Many Requests: {message or ''}".rstrip(": "))
+        if message in BLOCK_MESSAGES:
+            raise InstagramBlockedError(f"saved feed returned {resp.status_code} {message}")
+        if resp.status_code != 200 or not isinstance(body, dict) or body.get("status") != "ok":
+            snippet = message or (resp.text or "")[:160]
+            raise RuntimeError(f"saved feed returned {resp.status_code}: {snippet!r}")
+        for item in body.get("items") or []:
+            media = item.get("media") if isinstance(item, dict) and "media" in item else item
+            if isinstance(media, dict) and media.get("code"):
+                yield media
+        max_id = body.get("next_max_id")
+        if not body.get("more_available") or not max_id:
+            return
+        sleep(page_delay)
