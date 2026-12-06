@@ -30,6 +30,7 @@ Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carous
 | `instagram_downloader.py` | Tk GUI, worker threads, download orchestration, carousel picker, history. Single file, ~2000 lines. |
 | `archive_api.py` | Pure-function HTTP layer for Instagram "Saved collections": `list_collections`, `ensure_archived_collection`, `move_to_archived`, `remove_from_saved`, plus `iter_saved_media` (the saved-posts listing), `fetch_profile_pic` and `is_block_error` / `InstagramBlockedError`. No Tk imports — `importlib.reload`-friendly. |
 | `diagnose_archive.py` | Standalone CLI probe for Instagram archive endpoints. Not wired into the GUI; use when IG changes endpoint shape. |
+| `assets/` | App icon: `app-icon.svg` (source), `app.ico` (16–256 px, Windows title bar / taskbar / shortcut) and `app.png` (256 px). `set_app_icon` applies it at startup and sets an AppUserModelID so the taskbar shows it instead of Python's icon. |
 | `tests/` | pytest suite. No network, no Tk window, never touches the real `config.json`/`downloaded.json` (the `app_module` fixture redirects paths to a temp dir). GUI-module tests skip if tkinter/instaloader/sv_ttk are missing. |
 | `workflows.html` | **Visual wireframe of every workflow.** Open in a browser. |
 | `ui_mockup.html` | Before/after mockup of the card-based main window. Fully implemented; kept as the design reference. |
