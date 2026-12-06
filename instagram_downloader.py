@@ -61,7 +61,7 @@ ICON_ICO = SCRIPT_DIR / "assets" / "app.ico"   # multi-size Windows icon (16-256
 ICON_PNG = SCRIPT_DIR / "assets" / "app.png"   # 256 px, for non-Windows Tk
 APP_USER_MODEL_ID = "jleach87.InstagramDownloader"
 # Picker tags: shown as chips under each item, added to the file name as
-# "creator - tag - date". Editable as "tags" in config.json.
+# "date - tag - creator". Editable as "tags" in config.json.
 DEFAULT_TAGS = ["shirtless", "legs", "boring", "bulge"]
 VIEWER_TAG_KEYS = "qwertyui"  # full-size viewer: Q W E R ... toggle tags 1, 2, 3, 4 ...
 MEDIA_EXTS = {".jpg", ".jpeg", ".png", ".mp4"}
@@ -352,6 +352,14 @@ def tag_label(tags) -> str:
 _ITEM_SUFFIX_RE = re.compile(r"_(\d{2,})$")
 
 
+def media_stem(date_str: str, creator: str, label: str = "") -> str:
+    """File name (no extension) for a downloaded item: `YYYY-MM-DD - <tags> -
+    <creator>`, or `YYYY-MM-DD - <creator>` untagged. Collisions add -2, -3
+    ... at the very end (`next_available_name`); usernames never contain '-',
+    so that suffix can't be mistaken for part of the creator."""
+    return f"{date_str} - {label} - {creator}" if label else f"{date_str} - {creator}"
+
+
 def post_media_nodes(post) -> list:
     """The media items of a post as sidecar-style nodes (display_url,
     is_video, video_url), so single-photo/video posts go through the same
@@ -368,11 +376,11 @@ def rename_and_cleanup(temp_dir: Path, post_date: date, out_dir: Path, log, owne
     """Move a post's media out of its temp dir and give it its final name.
 
     With `owner` (the creator's username), files go to
-    `out_dir/<owner>/<owner> - YYYY-MM-DD.ext`. Without it, the old flat
-    `out_dir/YYYY-MM-DD.ext`. Same-day collisions get -2, -3, ...
+    `out_dir/<owner>/YYYY-MM-DD - <owner>.ext`. Without it, the old flat
+    `out_dir/YYYY-MM-DD.ext`. Same-day collisions get -2, -3, ... at the end.
     `tags_for` maps a 0-based item index (download_selected_assets ends each
     temp file name with the 1-based `_NN`) to its tags; tagged items become
-    `<owner> - <tags> - YYYY-MM-DD.ext`.
+    `YYYY-MM-DD - <tags> - <owner>.ext`.
     """
     if not temp_dir.exists():
         log(f"  (no folder {temp_dir.name} to process)")
@@ -385,7 +393,7 @@ def rename_and_cleanup(temp_dir: Path, post_date: date, out_dir: Path, log, owne
     if owner is not None:
         creator = creator_folder_name(owner)
         dest_dir = out_dir / creator
-        stem = f"{creator} - {date_str}"
+        stem = media_stem(date_str, creator)
         shown_prefix = f"{creator}/"
     else:
         dest_dir, stem, shown_prefix = out_dir, date_str, ""
@@ -397,7 +405,7 @@ def rename_and_cleanup(temp_dir: Path, post_date: date, out_dir: Path, log, owne
         m = _ITEM_SUFFIX_RE.search(media_file.stem)
         label = tag_label((tags_for or {}).get(int(m.group(1)) - 1)) if m else ""
         if label:
-            item_stem = f"{creator} - {label} - {date_str}" if owner is not None else f"{label} - {date_str}"
+            item_stem = media_stem(date_str, creator, label) if owner is not None else f"{date_str} - {label}"
         target = next_available_name(dest_dir, item_stem, media_file.suffix.lower())
         shutil.move(str(media_file), str(target))
         log(f"  -> {shown_prefix}{target.name}")
@@ -1387,8 +1395,9 @@ _LIB_REST_RE = re.compile(r"^(?:(?P<tags>.+?) - )?(?P<date>\d{4}-\d{2}-\d{2})(?:
 
 @dataclass
 class LibraryItem:
-    """A downloaded file in <download folder>/<creator>/, parsed from its name
-    `<creator> - [<tags> - ]YYYY-MM-DD[-N].ext`."""
+    """A downloaded file in <download folder>/<creator>/, parsed from its name:
+    `YYYY-MM-DD - [<tags> - ]<creator>[-N].ext`, or the older
+    `<creator> - [<tags> - ]YYYY-MM-DD[-N].ext` (before Dec 6 2026)."""
     path: Path
     creator: str
     date: str
@@ -1400,14 +1409,19 @@ class LibraryItem:
 
 
 def parse_library_name(path: Path, creator: str) -> LibraryItem | None:
-    """Read creator/tags/date from a downloaded file's name, or None if it
-    isn't one of ours (wrong prefix, no date)."""
-    prefix = f"{creator} - "
-    if path.suffix.lower() not in MEDIA_EXTS or not path.name.startswith(prefix):
+    """Read creator/tags/date from a downloaded file's name (new date-first or
+    old creator-first format), or None if it isn't one of ours."""
+    if path.suffix.lower() not in MEDIA_EXTS:
         return None
-    m = _LIB_REST_RE.match(path.stem[len(prefix):])
-    if not m:
-        return None
+    m = re.fullmatch(r"(?P<date>\d{4}-\d{2}-\d{2}) - (?:(?P<tags>.+?) - )?" + re.escape(creator)
+                     + r"(?:-(?P<n>\d+))?", path.stem)
+    if m is None:
+        prefix = f"{creator} - "
+        if not path.name.startswith(prefix):
+            return None
+        m = _LIB_REST_RE.match(path.stem[len(prefix):])
+        if not m:
+            return None
     raw = (m.group("tags") or "").replace(",", " ")  # a few early files joined tags with ", "
     return LibraryItem(path=path, creator=creator, date=m.group("date"), tags=raw.split())
 
@@ -1436,11 +1450,12 @@ def scan_library(root: Path, only_untagged: bool = True) -> list[LibraryItem]:
 
 
 def retag_file(item: LibraryItem, tags: list[str]) -> Path:
-    """Rename item's file in place for a new tag list: `<creator> - <tags> -
-    <date>`, or `<creator> - <date>` with none. Picks a free -2, -3 ...
+    """Rename item's file in place for a new tag list: `<date> - <tags> -
+    <creator>`, or `<date> - <creator>` with none (old creator-first names
+    move to the new format). Picks a free -2, -3 ...
     suffix rather than overwrite anything; never deletes. Updates item."""
     label = tag_label(tags)
-    stem = f"{item.creator} - {label} - {item.date}" if label else f"{item.creator} - {item.date}"
+    stem = media_stem(item.date, item.creator, label)
     ext = item.path.suffix.lower()
     current = item.path
     if current.stem == stem or re.fullmatch(re.escape(stem) + r"-\d+", current.stem):
@@ -2450,7 +2465,7 @@ class App:
                     "downloaded yet, to check archiving works.",
         "review_btn": "Show your last 10 downloads and whether each one was archived.",
         "reprocess_btn": "Tag photos you've already downloaded, 8 at a time, without logging "
-                         "in. Tagging renames the file to creator - tag - date. Nothing is deleted.",
+                         "in. Tagging renames the file to date - tag - creator. Nothing is deleted.",
         "reload_btn": "Restart the app. Asks first if a download is running.",
         "fetch_btn": "Download a single post from a pasted Instagram link (post, reel or "
                      "IGTV), with the same picker and archive steps.",

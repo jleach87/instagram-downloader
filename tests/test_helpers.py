@@ -203,12 +203,12 @@ def test_rename_into_creator_folder(app_module, tmp_path):
     assert not temp.exists()
     creator = out / "some.creator"
     assert sorted(p.name for p in creator.iterdir()) == [
-        "some.creator - 2024-05-01-2.jpg",
-        "some.creator - 2024-05-01.jpg",
-        "some.creator - 2024-05-01.mp4",
+        "2024-05-01 - some.creator-2.jpg",
+        "2024-05-01 - some.creator.jpg",
+        "2024-05-01 - some.creator.mp4",
     ]
-    assert (creator / "some.creator - 2024-05-01.jpg").read_bytes() == b"x_1.jpg"
-    assert "  -> some.creator/some.creator - 2024-05-01.jpg" in logs
+    assert (creator / "2024-05-01 - some.creator.jpg").read_bytes() == b"x_1.jpg"
+    assert "  -> some.creator/2024-05-01 - some.creator.jpg" in logs
     # Nothing lands loose in the download folder any more.
     assert sorted(p.name for p in out.iterdir()) == ["some.creator"]
 
@@ -216,18 +216,18 @@ def test_rename_into_creator_folder(app_module, tmp_path):
 def test_rename_creator_folder_avoids_existing(app_module, tmp_path):
     out = tmp_path / "out"
     (out / "c").mkdir(parents=True)
-    (out / "c" / "c - 2024-05-01.jpg").write_bytes(b"earlier")
+    (out / "c" / "2024-05-01 - c.jpg").write_bytes(b"earlier")
     temp = _make_temp(tmp_path, ["a.jpg"])
     app_module.rename_and_cleanup(temp, date(2024, 5, 1), out, lambda m: None, owner="c")
-    assert (out / "c" / "c - 2024-05-01.jpg").read_bytes() == b"earlier"
-    assert (out / "c" / "c - 2024-05-01-2.jpg").read_bytes() == b"a.jpg"
+    assert (out / "c" / "2024-05-01 - c.jpg").read_bytes() == b"earlier"
+    assert (out / "c" / "2024-05-01 - c-2.jpg").read_bytes() == b"a.jpg"
 
 
 def test_rename_unknown_owner(app_module, tmp_path):
     out = tmp_path / "out"
     temp = _make_temp(tmp_path, ["a.jpg"])
     app_module.rename_and_cleanup(temp, date(2024, 5, 1), out, lambda m: None, owner="")
-    assert (out / "_unknown creator" / "_unknown creator - 2024-05-01.jpg").exists()
+    assert (out / "_unknown creator" / "2024-05-01 - _unknown creator.jpg").exists()
 
 
 def test_app_icon_files_exist_and_ico_has_all_sizes(app_module):

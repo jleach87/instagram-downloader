@@ -146,7 +146,7 @@ def test_download_one_uses_creator_layout(app, app_module, tmp_path, monkeypatch
                                  context=SimpleNamespace(_session=object()))
     monkeypatch.setattr(app, "_try_archive", lambda p: False, raising=False)
     app._download_one(post, out)
-    assert (out / "some.creator" / "some.creator - 2024-05-01.jpg").read_bytes() == b"img"
+    assert (out / "some.creator" / "2024-05-01 - some.creator.jpg").read_bytes() == b"img"
     assert app.history[-1]["owner"] == "some.creator"
 
 
