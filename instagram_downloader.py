@@ -51,6 +51,8 @@ ARCHIVED_COLLECTION_NAME = "Archived"
 # After Instagram says feedback_required / checkpoint / 429, wait this long
 # before the app will hit it again without asking first.
 BLOCK_COOLDOWN_SECS = 60 * 60
+# Saved posts per page for Recheck. Instagram's own default is ~21.
+RECHECK_PAGE_SIZE = 100
 
 
 def load_json(path: Path, default):
@@ -1867,9 +1869,18 @@ class App:
         assert self.loader is not None and self.logged_in_user is not None
         self.log("Checking saved-posts counts...")
         self._progress_indeterminate("Counting saved posts...")
-        shortcodes = [m["code"] for m in archive_api.iter_saved_media(self._session(), self.logged_in_user)]
-        total = len(shortcodes)
-        new = sum(1 for sc in shortcodes if sc not in self.downloaded)
+        # Big pages: Recheck only needs shortcodes, so 100 per page means ~5x
+        # fewer requests than the feed's default. Don't stop early at the first
+        # already-downloaded post: older never-downloaded saves sit behind them.
+        total = new = 0
+        for media in archive_api.iter_saved_media(
+            self._session(), self.logged_in_user, page_size=RECHECK_PAGE_SIZE
+        ):
+            total += 1
+            if media["code"] not in self.downloaded:
+                new += 1
+            if total % RECHECK_PAGE_SIZE == 0:
+                self._progress_indeterminate(f"Counting saved posts... {total} so far ({new} new)")
         self._progress_reset()
         self._ui(lambda: self.count_var.set(f"{new} new of {total} total saved"))
         self.log(f"Check: {new} new of {total} total saved.")

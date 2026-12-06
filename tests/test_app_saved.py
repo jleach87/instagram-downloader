@@ -48,7 +48,7 @@ def test_iter_saved_posts_builds_posts(app, app_module, monkeypatch):
 
 def test_check_counts_uses_saved_feed(app, app_module, monkeypatch):
     monkeypatch.setattr(app_module.archive_api, "iter_saved_media",
-                        lambda session, user: iter([{"code": "OLD"}, {"code": "NEW1"}, {"code": "NEW2"}]))
+                        lambda session, user, page_size=None: iter([{"code": "OLD"}, {"code": "NEW1"}, {"code": "NEW2"}]))
     app._check_counts_worker()
     assert "Check: 2 new of 3 total saved." in app.logs
 
