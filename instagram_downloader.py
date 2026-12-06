@@ -22,7 +22,7 @@ from collections import deque
 from datetime import date, datetime
 from io import BytesIO
 from pathlib import Path
-from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
+from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 import sv_ttk
 from instaloader import Instaloader, Post, Profile
@@ -1199,6 +1199,76 @@ class App:
             self.progress_var.set("Idle")
         self._ui(apply)
 
+    # ---------- themed prompt ----------
+
+    def _ask_text(self, title: str, heading: str, message: str, *, ok_label: str = "OK",
+                  show: str | None = None, code: bool = False) -> str | None:
+        """Modal text prompt styled like the main window (replaces simpledialog,
+        whose tiny native dialog didn't match the app). Returns the entered
+        text, or None if cancelled. Enter submits, Escape cancels."""
+        win = tk.Toplevel(self.root)
+        win.title(title)
+        win.configure(bg=self._bg)
+        win.resizable(False, False)
+        win.transient(self.root)
+
+        card = tk.Frame(win, bg=self._panel, highlightthickness=1,
+                        highlightbackground=self._border, highlightcolor=self._border)
+        card.pack(fill="both", expand=True, padx=16, pady=16)
+        body = tk.Frame(card, bg=self._panel)
+        body.pack(fill="both", expand=True, padx=24, pady=20)
+
+        tk.Label(body, text=heading, bg=self._panel, fg=self._ink, anchor="w",
+                 font=("Segoe UI Semibold", 13)).pack(fill="x")
+        tk.Label(body, text=message, bg=self._panel, fg=self._mute, anchor="w", justify="left",
+                 wraplength=360, font=("Segoe UI", 10)).pack(fill="x", pady=(6, 14))
+
+        var = tk.StringVar()
+        if code:
+            entry = ttk.Entry(body, textvariable=var, font=("Consolas", 18), justify="center", width=10)
+            entry.pack(ipady=4)
+        else:
+            entry = ttk.Entry(body, textvariable=var, font=("Segoe UI", 11), show=show or "")
+            entry.pack(fill="x", ipady=4)
+
+        result: list[str | None] = [None]
+
+        def submit(_e=None) -> None:
+            text = var.get().strip() if code else var.get()
+            if text:
+                result[0] = text
+                win.destroy()
+
+        def cancel(_e=None) -> None:
+            win.destroy()
+
+        buttons = tk.Frame(body, bg=self._panel)
+        buttons.pack(fill="x", pady=(20, 0))
+        ok_btn = ttk.Button(buttons, text=ok_label, style="Accent.TButton", command=submit, cursor="hand2")
+        ok_btn.pack(side="right")
+        ttk.Button(buttons, text="Cancel", command=cancel, cursor="hand2").pack(side="right", padx=(0, 8))
+
+        def refresh(*_a) -> None:
+            ok_btn.configure(state="normal" if var.get().strip() else "disabled")
+        var.trace_add("write", refresh)
+        refresh()
+
+        win.bind("<Return>", submit)
+        win.bind("<KP_Enter>", submit)
+        win.bind("<Escape>", cancel)
+        win.protocol("WM_DELETE_WINDOW", cancel)
+
+        # Centre over the main window.
+        win.update_idletasks()
+        w, h = max(win.winfo_reqwidth(), 440), win.winfo_reqheight()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - w) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - h) // 3
+        win.geometry(f"{w}x{h}+{max(0, x)}+{max(0, y)}")
+        win.grab_set()
+        entry.focus_set()
+        self.root.wait_window(win)
+        return result[0]
+
     # ---------- actions ----------
 
     def on_browse(self) -> None:
@@ -1235,14 +1305,23 @@ class App:
             except Exception as e:
                 self.log(f"Could not load saved session ({e}); prompting for password.")
 
-        password = simpledialog.askstring("Instagram login", f"Password for @{username}:", show="*", parent=self.root)
+        password = self._ask_text(
+            "Instagram login", f"Log in as @{username}",
+            "Your password goes only to Instagram. The app keeps a login "
+            "session afterwards, never the password itself.",
+            ok_label="Log in", show="•",
+        )
         if not password:
             return
 
         try:
             self.loader.login(username, password)
         except TwoFactorAuthRequiredException:
-            code = simpledialog.askstring("2FA", "Enter the 6-digit code from your authenticator/SMS:", parent=self.root)
+            code = self._ask_text(
+                "Two-factor code", "Enter your 6-digit code",
+                "Instagram sent a code to your authenticator app or by SMS.",
+                ok_label="Verify", code=True,
+            )
             if not code:
                 self.log("2FA cancelled.")
                 return
