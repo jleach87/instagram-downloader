@@ -324,6 +324,272 @@ class InlineVideoPlayer:
         self.on_end()
 
 
+class MediaViewer:
+    """Full-size viewer for one carousel post, opened from the picker's expand
+    button. Left/Right (keys or the on-screen arrows) move between items,
+    Space or the select button toggles the current item (kept in sync with
+    the picker grid), photos zoom with the wheel and pan by dragging, videos
+    play muted in place (PyAV) or open in the default player without it.
+    Esc or Close shuts it."""
+
+    BG = "#000000"
+
+    def __init__(self, picker: "CarouselPickerDialog", idx: int) -> None:
+        self.picker = picker
+        self.n = len(picker.originals)
+        self.idx = idx
+        self.zoom = 1.0
+        self.photo = None          # anti-GC for the canvas image
+        self.player: InlineVideoPlayer | None = None
+        self._fetching: set[int] = set()
+
+        top = self.top = tk.Toplevel(picker.win)
+        top.transient(picker.win)
+        top.configure(bg=self.BG)
+        top.grab_set()
+        top.focus_set()
+        top.protocol("WM_DELETE_WINDOW", self.close)
+
+        # Top bar: position + select toggle.
+        bar = tk.Frame(top, bg=self.BG)
+        bar.pack(side="top", fill="x", padx=16, pady=(12, 6))
+        self.pos_var = tk.StringVar()
+        tk.Label(bar, textvariable=self.pos_var, bg=self.BG, fg="#cfcfcf",
+                 font=("Segoe UI Semibold", 11)).pack(side="left")
+        self.count_var = tk.StringVar()
+        tk.Label(bar, textvariable=self.count_var, bg=self.BG, fg="#8a8a8a",
+                 font=("Segoe UI", 10)).pack(side="left", padx=(14, 0))
+        self.select_btn = tk.Label(bar, bg=self.BG, fg="#ffffff", cursor="hand2",
+                                   font=("Segoe UI Semibold", 11), compound="left", padx=6)
+        self.select_btn.pack(side="right")
+        self.select_btn.bind("<Button-1>", lambda _e: self.toggle_select())
+
+        # Bottom bar: hint + close.
+        bottom = tk.Frame(top, bg=self.BG)
+        bottom.pack(side="bottom", fill="x", padx=16, pady=(6, 12))
+        ttk.Button(bottom, text="Close", command=self.close, cursor="hand2").pack(side="right")
+        self.hint_var = tk.StringVar()
+        tk.Label(bottom, textvariable=self.hint_var, bg=self.BG, fg="#777777",
+                 font=("Segoe UI", 9)).pack(side="left")
+
+        self.canvas = tk.Canvas(top, bg=self.BG, bd=0, highlightthickness=0)
+        self.canvas.pack(side="top", fill="both", expand=True)
+
+        # On-screen arrows, floating over the left and right edges.
+        self.prev_btn = self._arrow_button("‹", -1)
+        self.next_btn = self._arrow_button("›", +1)
+        self.prev_btn.place(relx=0.0, rely=0.5, anchor="w", x=14)
+        self.next_btn.place(relx=1.0, rely=0.5, anchor="e", x=-14)
+
+        # Zoom + pan for photos.
+        self._drag_start = None
+        self.canvas.bind("<MouseWheel>", self._on_wheel)
+        self.canvas.bind("<ButtonPress-1>", self._on_press)
+        self.canvas.bind("<B1-Motion>", self._on_motion)
+        self.canvas.bind("<Configure>", lambda _e: self.render())
+
+        for key in ("<Left>", "<Up>", "<Prior>"):
+            top.bind(key, lambda _e: self.step(-1))
+        for key in ("<Right>", "<Down>", "<Next>"):
+            top.bind(key, lambda _e: self.step(+1))
+        top.bind("<space>", lambda _e: self.toggle_select())
+        top.bind("<Return>", lambda _e: self.toggle_select())
+        top.bind("<Escape>", lambda _e: self.close())
+
+        sw, sh = top.winfo_screenwidth(), top.winfo_screenheight()
+        w, h = int(sw * 0.9), int(sh * 0.9)
+        top.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 2}")
+        self.show(idx)
+
+    # ---- chrome ----
+
+    def _arrow_button(self, glyph: str, delta: int) -> tk.Canvas:
+        size = 52
+        c = tk.Canvas(self.canvas, width=size, height=size, bg=self.BG, bd=0,
+                      highlightthickness=0, cursor="hand2")
+        circle = c.create_oval(2, 2, size - 2, size - 2, fill="#1f1f1f", outline="#4a4a4a")
+        text = c.create_text(size / 2, size / 2 - 3, text=glyph, fill="#ffffff",
+                             font=("Segoe UI", 26))
+        c._circle = circle  # type: ignore[attr-defined]
+        c._text = text      # type: ignore[attr-defined]
+        c.bind("<Enter>", lambda _e: c.itemconfigure(circle, fill="#3a3a3a")
+               if c.cget("cursor") else None)
+        c.bind("<Leave>", lambda _e: c.itemconfigure(circle, fill="#1f1f1f"))
+        c.bind("<Button-1>", lambda _e: self.step(delta))
+        return c
+
+    def _set_arrow_enabled(self, c: tk.Canvas, enabled: bool) -> None:
+        c.itemconfigure(c._text, fill="#ffffff" if enabled else "#444444")  # type: ignore[attr-defined]
+        c.itemconfigure(c._circle, outline="#4a4a4a" if enabled else "#262626")  # type: ignore[attr-defined]
+        c.configure(cursor="hand2" if enabled else "")
+
+    def refresh_selection(self) -> None:
+        """Re-draw the select toggle and counts (also called by the picker)."""
+        sel = self.idx in self.picker.selected
+        badge = self.picker._badge(26, sel)
+        bg = Image.new("RGBA", badge.size, (0, 0, 0, 255))
+        bg.alpha_composite(badge)
+        self._badge_photo = ImageTk.PhotoImage(bg)
+        self.select_btn.configure(image=self._badge_photo,
+                                  text="  Selected" if sel else "  Select")
+        self.count_var.set(f"{len(self.picker.selected)} of {self.n} selected")
+
+    # ---- navigation ----
+
+    def show(self, idx: int) -> None:
+        self._stop_player()
+        self.idx = max(0, min(self.n - 1, idx))
+        self.zoom = 1.0
+        is_video = self.picker.is_videos[self.idx]
+        self.pos_var.set(f"{self.idx + 1} / {self.n}" + ("  ·  video" if is_video else ""))
+        try:
+            author = f"@{self.picker.post.owner_username}"
+        except Exception:
+            author = self.picker.post.shortcode
+        self.top.title(f"{author} · {self.idx + 1}/{self.n}")
+        self._set_arrow_enabled(self.prev_btn, self.idx > 0)
+        self._set_arrow_enabled(self.next_btn, self.idx < self.n - 1)
+        self.hint_var.set(
+            "← → to move  ·  Space to select  ·  Esc to close"
+            + ("" if is_video else "  ·  scroll to zoom, drag to pan")
+        )
+        self.refresh_selection()
+        self.render()
+        if is_video:
+            self._start_video(self.idx)
+
+    def step(self, delta: int) -> None:
+        new = self.idx + delta
+        if 0 <= new < self.n:
+            self.show(new)
+
+    def toggle_select(self) -> None:
+        self.picker._toggle(self.idx)  # updates grid, Download button and us
+
+    def close(self) -> None:
+        self._stop_player()
+        self.picker._viewer = None
+        try:
+            self.top.grab_release()
+            self.top.destroy()
+            self.picker.win.grab_set()
+        except tk.TclError:
+            pass
+
+    # ---- drawing ----
+
+    def _fit(self, w: int, h: int) -> tuple[int, int]:
+        cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
+        if cw <= 1 or ch <= 1:
+            return 0, 0
+        scale = min(cw / max(1, w), ch / max(1, h))
+        return max(1, int(w * scale)), max(1, int(h * scale))
+
+    def _draw(self, img) -> None:
+        cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
+        self.photo = ImageTk.PhotoImage(img)
+        sr_w, sr_h = max(img.width, cw), max(img.height, ch)
+        self.canvas.delete("media")
+        self.canvas.create_image(sr_w // 2, sr_h // 2, image=self.photo, anchor="center", tags="media")
+        self.canvas.configure(scrollregion=(0, 0, sr_w, sr_h))
+
+    def render(self) -> None:
+        """Draw the current photo (or a video's poster frame) at the current zoom."""
+        if self.player is not None:
+            return  # the video player is drawing frames
+        img = self.picker.originals[self.idx]
+        base_w, base_h = self._fit(img.width, img.height)
+        if not base_w:
+            return
+        resample = getattr(Image, "Resampling", Image).LANCZOS
+        z = self.zoom if not self.picker.is_videos[self.idx] else 1.0
+        self._draw(img.resize((max(1, int(base_w * z)), max(1, int(base_h * z))), resample))
+
+    def _on_wheel(self, e):
+        if self.picker.is_videos[self.idx]:
+            return "break"
+        old = self.zoom
+        self.zoom = max(0.5, min(8.0, old * (1.15 if e.delta > 0 else 1 / 1.15)))
+        if self.zoom != old:
+            self.render()
+        return "break"
+
+    def _on_press(self, e) -> None:
+        self.canvas.scan_mark(e.x, e.y)
+
+    def _on_motion(self, e) -> None:
+        self.canvas.scan_dragto(e.x, e.y, gain=1)
+
+    # ---- video ----
+
+    def _start_video(self, idx: int) -> None:
+        fetcher = self.picker.video_fetcher
+        if fetcher is None or idx in self._fetching:
+            return
+        self._fetching.add(idx)
+        self.hint_var.set("Loading video…")
+        job: dict = {"path": None, "error": None, "done": False}
+
+        def work() -> None:
+            try:
+                job["path"] = fetcher(idx)
+            except Exception as e:  # noqa: BLE001
+                job["error"] = e
+            job["done"] = True
+
+        def poll() -> None:
+            if not job["done"]:
+                try:
+                    self.top.after(100, poll)
+                except tk.TclError:
+                    pass
+                return
+            self._fetching.discard(idx)
+            if self.picker._viewer is not self or self.idx != idx:
+                return  # closed, or moved on while loading
+            self.show_hint_for_video()
+            if job["error"] is not None:
+                self.hint_var.set(f"Couldn't load video {idx + 1}")
+                return
+            if not AV_AVAILABLE:
+                try:
+                    open_with_default_app(job["path"])
+                except Exception:
+                    self.hint_var.set(f"Couldn't play video {idx + 1}")
+                return
+            self.player = InlineVideoPlayer(
+                self.canvas, job["path"],
+                size_fn=lambda: self._video_size(idx),
+                on_frame=self._draw, on_end=self._on_video_end,
+            )
+            self.player.start()
+
+        threading.Thread(target=work, daemon=True).start()
+        poll()
+
+    def _video_size(self, idx: int) -> tuple[int, int]:
+        """Box each decoded frame is shrunk into: the canvas, at the poster's aspect."""
+        w, h = self._fit(*self.picker.originals[idx].size)
+        return (w, h) if w else (640, 640)
+
+    def show_hint_for_video(self) -> None:
+        self.hint_var.set("← → to move  ·  Space to select  ·  Esc to close  ·  P to pause")
+        self.top.bind("<p>", lambda _e: self.player and self.player.toggle_pause())
+
+    def _on_video_end(self) -> None:
+        self.player = None
+        try:
+            self.render()
+        except tk.TclError:
+            pass
+
+    def _stop_player(self) -> None:
+        if self.player is not None:
+            player, self.player = self.player, None
+            player.on_end = lambda: None
+            player.stop()
+
+
 class CarouselPickerDialog:
     """Modal dialog letting the user toggle which carousel children to download.
     Returns ('download', [indices]) | ('skip', None) | ('cancel', None) via run()."""
@@ -351,6 +617,7 @@ class CarouselPickerDialog:
         self.play_buttons: dict[int, ttk.Button] = {}
         self._player: InlineVideoPlayer | None = None
         self._player_idx: int | None = None
+        self._viewer: MediaViewer | None = None
         self.selected: set[int] = set()
         self.result: tuple[str, list | None] = ("skip", None)
 
@@ -458,7 +725,7 @@ class CarouselPickerDialog:
         btn_row = tk.Frame(self.win, bg=self.BG)
         btn_row.pack(fill="x", padx=16, pady=(4, 14))
         self.download_btn = ttk.Button(
-            btn_row, text="Download selected (0)", command=self._on_download,
+            btn_row, text=f"Download 0/{len(pil_images)}", command=self._on_download,
             style="Accent.TButton", state="disabled", cursor="hand2",
         )
         self.download_btn.pack(side="left")
@@ -572,8 +839,9 @@ class CarouselPickerDialog:
         return badge
 
     def _make_eye_button(self, parent: tk.Widget, idx: int) -> None:
-        """Floating circular 'view' button overlaid on the top-right of a thumbnail."""
-        size = 26
+        """Floating circular 'expand' button overlaid on the top-left of a
+        thumbnail; opens the full-size viewer at this item."""
+        size = 28
         bg_idle = "#1f1f1f"
         bg_hover = "#3a3a3a"
         outline = "#5a5a5a"
@@ -589,8 +857,16 @@ class CarouselPickerDialog:
         pad = 2
         circle = c.create_oval(pad, pad, size - pad, size - pad,
                                fill=bg_idle, outline=outline, width=1)
-        glyph = c.create_text(size // 2, size // 2 + 1, text="◉",
-                              fill="#ffffff", font=("Segoe UI Symbol", 11, "bold"))
+        # "Expand" icon: four arrows pointing out to the corners.
+        mid = size / 2
+        inner, outer = 2.5, size / 2 - 6.5
+        glyphs = []
+        for dx, dy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
+            glyphs.append(c.create_line(
+                mid + dx * inner, mid + dy * inner, mid + dx * outer, mid + dy * outer,
+                fill="#ffffff", width=1.6, arrow="last", arrowshape=(4, 4.5, 1.8),
+                capstyle="round",
+            ))
         c.place(relx=0.0, rely=0.0, anchor="nw", x=6, y=6)
 
         def on_enter(_e):
@@ -604,13 +880,16 @@ class CarouselPickerDialog:
         c.bind("<Leave>", on_leave)
         c.bind("<Button-1>", on_click)
         c.tag_bind(circle, "<Button-1>", on_click)
-        c.tag_bind(glyph, "<Button-1>", on_click)
+        for g in glyphs:
+            c.tag_bind(g, "<Button-1>", on_click)
 
     def _preview(self, idx: int) -> None:
-        if self.is_videos[idx]:
-            self._toggle_play(idx)
+        """Open the full-size viewer at item `idx` (photos and videos)."""
+        self._stop_video()  # only one clip plays at a time
+        if self._viewer is not None:
+            self._viewer.show(idx)
             return
-        self._show_image_preview(idx)
+        self._viewer = MediaViewer(self, idx)
 
     # ---- inline video ----
 
@@ -700,123 +979,6 @@ class CarouselPickerDialog:
         if self._player is not None:
             self._player.stop()
 
-    def _show_image_preview(self, idx: int) -> None:
-        top = tk.Toplevel(self.win)
-        top.title(f"Preview {idx + 1}/{len(self.originals)} — {self.post.shortcode}")
-        top.transient(self.win)
-        top.configure(bg="#000")
-        # Without grab_set the picker's existing grab swallows the first click,
-        # so closing the preview takes two clicks. Transferring the grab fixes
-        # that and also lets us return "break" from MouseWheel so the picker's
-        # bind_all wheel handler doesn't scroll the grid behind us.
-        top.grab_set()
-        top.focus_set()
-
-        sw = top.winfo_screenwidth()
-        sh = top.winfo_screenheight()
-        max_w, max_h = int(sw * 0.9), int(sh * 0.9)
-        pil_original = self.originals[idx]
-        resample = getattr(Image, "Resampling", Image).LANCZOS
-
-        btn_row = tk.Frame(top, bg="#000")
-        btn_row.pack(side="bottom", fill="x", padx=16, pady=(6, 14))
-
-        def on_download():
-            if idx not in self.selected:
-                self._toggle(idx)
-            top.destroy()
-
-        def on_discard():
-            if idx in self.selected:
-                self._toggle(idx)
-            top.destroy()
-
-        ttk.Button(
-            btn_row, text="✓  Select", command=on_download, style="Accent.TButton", cursor="hand2",
-        ).pack(side="left", expand=True, fill="x", padx=(0, 6), ipady=4)
-        ttk.Button(
-            btn_row, text="Deselect", command=on_discard, cursor="hand2",
-        ).pack(side="left", expand=True, fill="x", padx=(6, 0), ipady=4)
-
-        tk.Label(
-            top, text="Scroll to zoom · drag to pan · click image or Esc to close",
-            bg="#000", fg="#888", font=("Segoe UI", 9),
-        ).pack(side="bottom", pady=(0, 2))
-
-        # Canvas instead of a static Label so we get zoom + pan.
-        canvas = tk.Canvas(top, bg="#000", bd=0, highlightthickness=0)
-        canvas.pack(side="top", fill="both", expand=True)
-
-        state = {"zoom": 1.0, "photo": None}
-
-        def fit_base_size() -> tuple[int, int]:
-            cw = canvas.winfo_width()
-            ch = canvas.winfo_height()
-            if cw <= 1 or ch <= 1:
-                return 1, 1
-            ar = pil_original.width / max(1, pil_original.height)
-            if cw / max(1, ch) > ar:
-                return max(1, int(ch * ar)), max(1, ch)
-            return max(1, cw), max(1, int(cw / ar))
-
-        def render() -> None:
-            cw = canvas.winfo_width()
-            ch = canvas.winfo_height()
-            if cw <= 1 or ch <= 1:
-                return
-            base_w, base_h = fit_base_size()
-            z = state["zoom"]
-            new_w = max(1, int(base_w * z))
-            new_h = max(1, int(base_h * z))
-            img = pil_original.resize((new_w, new_h), resample)
-            photo = ImageTk.PhotoImage(img)
-            sr_w = max(new_w, cw)
-            sr_h = max(new_h, ch)
-            canvas.delete("all")
-            canvas.create_image(sr_w // 2, sr_h // 2, image=photo, anchor="center")
-            canvas.configure(scrollregion=(0, 0, sr_w, sr_h))
-            state["photo"] = photo  # anti-GC
-
-        def on_wheel(e):
-            old = state["zoom"]
-            factor = 1.15 if e.delta > 0 else 1 / 1.15
-            new = max(0.5, min(8.0, old * factor))
-            if new != old:
-                state["zoom"] = new
-                render()
-            return "break"
-
-        # Click without movement = close. Click + drag = pan (so the user can
-        # navigate around a zoomed-in image without the press also closing).
-        drag = {"start": None, "moved": False}
-
-        def on_press(e):
-            drag["start"] = (e.x, e.y)
-            drag["moved"] = False
-            canvas.scan_mark(e.x, e.y)
-
-        def on_motion(e):
-            if drag["start"] is None:
-                return
-            sx, sy = drag["start"]
-            if abs(e.x - sx) > 3 or abs(e.y - sy) > 3:
-                drag["moved"] = True
-            canvas.scan_dragto(e.x, e.y, gain=1)
-
-        def on_release(_e):
-            if not drag["moved"]:
-                top.destroy()
-            drag["start"] = None
-
-        canvas.bind("<MouseWheel>", on_wheel)
-        canvas.bind("<ButtonPress-1>", on_press)
-        canvas.bind("<B1-Motion>", on_motion)
-        canvas.bind("<ButtonRelease-1>", on_release)
-        canvas.bind("<Configure>", lambda _e: render())
-
-        top.bind("<Escape>", lambda _e: top.destroy())
-        top.geometry(f"{max_w}x{max_h}+{(sw - max_w)//2}+{(sh - max_h)//2}")
-
     def _toggle(self, idx: int) -> None:
         if idx in self.selected:
             self.selected.remove(idx)
@@ -825,8 +987,10 @@ class CarouselPickerDialog:
         self._render_thumb(idx)
         n = len(self.selected)
         self.download_btn.configure(
-            text=f"Download selected ({n})", state="normal" if n else "disabled",
+            text=f"Download {n}/{len(self.is_videos)}", state="normal" if n else "disabled",
         )
+        if self._viewer is not None:
+            self._viewer.refresh_selection()
 
     def _on_download(self) -> None:
         self.result = ("download", sorted(self.selected))
