@@ -139,9 +139,12 @@ class CarouselPickerDialog:
     """Modal dialog letting the user toggle which carousel children to download.
     Returns ('download', [indices]) | ('skip', None) | ('cancel', None) via run()."""
 
-    BORDER_OFF = "#d33"
-    BORDER_ON = "#3a3"
-    BORDER_THICKNESS = 4
+    # Selection is shown iPhone-Photos style: a check circle drawn into the
+    # top-right corner of each thumbnail (blue + white tick when selected,
+    # empty white ring when not), plus a slight dim on unselected thumbs.
+    BG = "#1c1c1c"          # matches the main window background
+    CHECK_BLUE = (10, 132, 255)
+    BORDER_THICKNESS = 0
 
     CELL_PADX = 6
     CELL_PADY = 6
@@ -157,6 +160,7 @@ class CarouselPickerDialog:
         # PIL originals kept around so we can re-rasterize on window resize.
         self.originals = pil_images
         self.photos: list = []  # current ImageTk.PhotoImage refs (anti-GC)
+        self.thumbs: list = []  # current-size PIL thumbnails, before the check overlay
         self.labels: list[tk.Label] = []
         self.frames: list[tk.Frame] = []
         self._last_avail: tuple[int, int] = (0, 0)
@@ -169,6 +173,7 @@ class CarouselPickerDialog:
             author = post.shortcode
         self.win.title(f"Pick assets — {author} · {post.shortcode} ({post.date_utc.date().isoformat()})")
         self.win.transient(parent)
+        self.win.configure(bg=self.BG)
         self.win.grab_set()
         self.win.protocol("WM_DELETE_WINDOW", self._on_skip)
 
@@ -203,13 +208,13 @@ class CarouselPickerDialog:
         # Scrollable canvas wrapper so very-tall carousels still fit.
         canvas_frame = ttk.Frame(self.win)
         canvas_frame.pack(fill="both", expand=True)
-        self.canvas = tk.Canvas(canvas_frame, borderwidth=0, highlightthickness=0)
+        self.canvas = tk.Canvas(canvas_frame, borderwidth=0, highlightthickness=0, bg=self.BG)
         scrollbar = ttk.Scrollbar(canvas_frame, orient="vertical", command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")
         self.canvas.pack(side="left", fill="both", expand=True)
 
-        self.grid_frame = ttk.Frame(self.canvas)
+        self.grid_frame = tk.Frame(self.canvas, bg=self.BG)
         self.grid_window = self.canvas.create_window((0, 0), window=self.grid_frame, anchor="nw")
 
         # Equal-width columns so every cell gets the same horizontal share.
@@ -219,17 +224,12 @@ class CarouselPickerDialog:
             self.grid_frame.grid_rowconfigure(r, weight=1, uniform="thumbrow")
 
         for i, pil_img in enumerate(pil_images):
-            cell = tk.Frame(
-                self.grid_frame, bd=0,
-                highlightthickness=self.BORDER_THICKNESS,
-                highlightbackground=self.BORDER_OFF,
-                highlightcolor=self.BORDER_OFF,
-            )
+            cell = tk.Frame(self.grid_frame, bd=0, highlightthickness=0, bg=self.BG)
             cell.grid(row=i // self.cols, column=i % self.cols, padx=self.CELL_PADX, pady=self.CELL_PADY)
-            lbl = tk.Label(cell, bd=0, cursor="hand2")
+            lbl = tk.Label(cell, bd=0, cursor="hand2", bg=self.BG)
             lbl.pack()
             badge = f"{i + 1}" + ("  ▶ video" if is_videos[i] else "")
-            tk.Label(cell, text=badge, font=("Segoe UI", 9)).pack()
+            tk.Label(cell, text=badge, font=("Segoe UI", 9), bg=self.BG, fg="#9a9a9a").pack(pady=(4, 0))
             lbl.bind("<Button-1>", lambda _e, idx=i: self._toggle(idx))
             self._make_eye_button(lbl, i)
             self.frames.append(cell)
@@ -249,33 +249,20 @@ class CarouselPickerDialog:
         self.canvas.bind_all("<MouseWheel>", _on_mousewheel)
         self.win.bind("<Destroy>", lambda _e: self.canvas.unbind_all("<MouseWheel>"))
 
-        # Buttons. Use tk.Button (not ttk) so we can set bg/fg directly —
-        # sv_ttk's styled buttons ignore inline colors.
-        btn_row = ttk.Frame(self.win)
-        btn_row.pack(fill="x", padx=12, pady=(0, 12))
-        btn_font = ("Segoe UI", 10, "bold")
-        self.download_btn = tk.Button(
+        # Buttons: rounded sv_ttk buttons, same as the main window.
+        btn_row = tk.Frame(self.win, bg=self.BG)
+        btn_row.pack(fill="x", padx=16, pady=(4, 14))
+        self.download_btn = ttk.Button(
             btn_row, text="Download selected (0)", command=self._on_download,
-            state="disabled", font=btn_font,
-            bg="#444", fg="#aaa", activebackground="#3a3", activeforeground="white",
-            disabledforeground="#888", bd=0, padx=14, pady=6, cursor="hand2",
+            style="Accent.TButton", state="disabled", cursor="hand2",
         )
         self.download_btn.pack(side="left")
-        tk.Button(
-            btn_row, text="Skip post", command=self._on_skip, font=btn_font,
-            bg="#555", fg="white", activebackground="#666", activeforeground="white",
-            bd=0, padx=14, pady=6, cursor="hand2",
-        ).pack(side="left", padx=8)
-        tk.Button(
-            btn_row, text="Unsave (saved by mistake)", command=self._on_unsave, font=btn_font,
-            bg="#a02929", fg="white", activebackground="#c43838", activeforeground="white",
-            bd=0, padx=14, pady=6, cursor="hand2",
-        ).pack(side="left", padx=8)
-        tk.Button(
-            btn_row, text="Cancel run", command=self._on_cancel, font=btn_font,
-            bg="#555", fg="white", activebackground="#666", activeforeground="white",
-            bd=0, padx=14, pady=6, cursor="hand2",
-        ).pack(side="left")
+        ttk.Button(btn_row, text="Skip post", command=self._on_skip, cursor="hand2").pack(side="left", padx=(8, 0))
+        ttk.Button(btn_row, text="Unsave (saved by mistake)", command=self._on_unsave,
+                   cursor="hand2").pack(side="left", padx=(8, 0))
+        ttk.Button(btn_row, text="Cancel run", command=self._on_cancel, cursor="hand2").pack(side="right")
+        tk.Label(btn_row, text="Click a photo to select it", bg=self.BG, fg="#6f6f6f",
+                 font=("Segoe UI", 9)).pack(side="right", padx=(0, 12))
 
         # Apply target geometry centred on parent.
         px = parent.winfo_rootx() + (parent.winfo_width() // 2)
@@ -317,10 +304,53 @@ class CarouselPickerDialog:
             thumb_h = max(60, thumb_h)
             disp = pil_img.copy()
             disp.thumbnail((thumb_w, thumb_h))
-            photo = ImageTk.PhotoImage(disp)
+            if i < len(self.thumbs):
+                self.thumbs[i] = disp
+            else:
+                self.thumbs.append(disp)
+            photo = ImageTk.PhotoImage(self._with_check(disp, i in self.selected))
             new_photos.append(photo)
             self.labels[i].configure(image=photo)
         self.photos = new_photos  # drop old refs only after new ones are bound
+
+    def _render_thumb(self, idx: int) -> None:
+        """Re-draw one thumbnail's check overlay after its selection changed."""
+        if idx >= len(self.thumbs):
+            return  # first layout hasn't run yet; it will draw the right state
+        photo = ImageTk.PhotoImage(self._with_check(self.thumbs[idx], idx in self.selected))
+        self.labels[idx].configure(image=photo)
+        self.photos[idx] = photo
+
+    @classmethod
+    def _with_check(cls, thumb, selected: bool):
+        """Return a copy of `thumb` with an iPhone-style check circle in the
+        top-right corner. Drawn at 4x and shrunk so the circle edge is smooth."""
+        from PIL import ImageDraw, ImageEnhance
+        img = thumb.convert("RGB")
+        if not selected:
+            img = ImageEnhance.Brightness(img).enhance(0.78)
+        d = max(22, min(34, min(img.size) // 7))  # circle diameter
+        margin = max(6, d // 3)
+        k = 4
+        big = d * k
+        layer = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+        dr = ImageDraw.Draw(layer)
+        ring = max(2, int(big * 0.07))
+        # Soft shadow so the white ring reads on light photos too.
+        dr.ellipse((0, 0, big - 1, big - 1), fill=(0, 0, 0, 70))
+        inset = int(big * 0.06)
+        box = (inset, inset, big - 1 - inset, big - 1 - inset)
+        if selected:
+            dr.ellipse(box, fill=cls.CHECK_BLUE + (255,), outline=(255, 255, 255, 255), width=ring)
+            pts = [(big * 0.29, big * 0.52), (big * 0.44, big * 0.66), (big * 0.71, big * 0.37)]
+            dr.line(pts, fill=(255, 255, 255, 255), width=max(3, int(big * 0.1)), joint="curve")
+        else:
+            dr.ellipse(box, fill=(0, 0, 0, 40), outline=(255, 255, 255, 235), width=ring)
+        resample = getattr(Image, "Resampling", Image).LANCZOS
+        badge = layer.resize((d, d), resample)
+        out = img.convert("RGBA")
+        out.alpha_composite(badge, (out.width - d - margin, margin))
+        return out.convert("RGB")
 
     def _make_eye_button(self, parent: tk.Widget, idx: int) -> None:
         """Floating circular 'view' button overlaid on the top-right of a thumbnail."""
@@ -342,7 +372,7 @@ class CarouselPickerDialog:
                                fill=bg_idle, outline=outline, width=1)
         glyph = c.create_text(size // 2, size // 2 + 1, text="◉",
                               fill="#ffffff", font=("Segoe UI Symbol", 11, "bold"))
-        c.place(relx=1.0, rely=0.0, anchor="ne", x=-6, y=6)
+        c.place(relx=0.0, rely=0.0, anchor="nw", x=6, y=6)
 
         def on_enter(_e):
             c.itemconfigure(circle, fill=bg_hover)
@@ -387,7 +417,6 @@ class CarouselPickerDialog:
 
         btn_row = tk.Frame(top, bg="#000")
         btn_row.pack(side="bottom", fill="x", padx=16, pady=(6, 14))
-        btn_font = ("Segoe UI", 11, "bold")
 
         def on_download():
             if idx not in self.selected:
@@ -399,16 +428,12 @@ class CarouselPickerDialog:
                 self._toggle(idx)
             top.destroy()
 
-        tk.Button(
-            btn_row, text="✓ Download", command=on_download, font=btn_font,
-            bg="#2f8a2f", fg="white", activebackground="#3aa83a", activeforeground="white",
-            bd=0, padx=18, pady=10, cursor="hand2",
-        ).pack(side="left", expand=True, fill="x", padx=(0, 6))
-        tk.Button(
-            btn_row, text="✗ Discard", command=on_discard, font=btn_font,
-            bg="#a02929", fg="white", activebackground="#c43838", activeforeground="white",
-            bd=0, padx=18, pady=10, cursor="hand2",
-        ).pack(side="left", expand=True, fill="x", padx=(6, 0))
+        ttk.Button(
+            btn_row, text="✓  Select", command=on_download, style="Accent.TButton", cursor="hand2",
+        ).pack(side="left", expand=True, fill="x", padx=(0, 6), ipady=4)
+        ttk.Button(
+            btn_row, text="Deselect", command=on_discard, cursor="hand2",
+        ).pack(side="left", expand=True, fill="x", padx=(6, 0), ipady=4)
 
         tk.Label(
             top, text="Scroll to zoom · drag to pan · click image or Esc to close",
@@ -492,22 +517,13 @@ class CarouselPickerDialog:
     def _toggle(self, idx: int) -> None:
         if idx in self.selected:
             self.selected.remove(idx)
-            color = self.BORDER_OFF
         else:
             self.selected.add(idx)
-            color = self.BORDER_ON
-        self.frames[idx].configure(highlightbackground=color, highlightcolor=color)
+        self._render_thumb(idx)
         n = len(self.selected)
-        if n > 0:
-            self.download_btn.configure(
-                text=f"Download selected ({n})", state="normal",
-                bg="#2f8a2f", fg="white", activebackground="#3aa83a",
-            )
-        else:
-            self.download_btn.configure(
-                text="Download selected (0)", state="disabled",
-                bg="#444", fg="#aaa",
-            )
+        self.download_btn.configure(
+            text=f"Download selected ({n})", state="normal" if n else "disabled",
+        )
 
     def _on_download(self) -> None:
         self.result = ("download", sorted(self.selected))

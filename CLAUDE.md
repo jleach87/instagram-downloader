@@ -39,7 +39,7 @@ Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carous
 ## Key classes in `instagram_downloader.py`
 
 - **`App`** — the Tk window. UI build + all worker entry points.
-- **`CarouselPickerDialog`** — modal grid for picking which children of a sidecar post to download. Auto-sized to maximise per-thumb area; re-rasterises on resize (80ms debounce). Returns one of `("download", [indices]) | ("skip", None) | ("unsave", None) | ("cancel", None)`.
+- **`CarouselPickerDialog`** — modal grid for picking which children of a sidecar post to download. Auto-sized to maximise per-thumb area; re-rasterises on resize (80ms debounce). Selection is shown iPhone-Photos style: `_with_check` draws a blue check circle (selected) or white ring (unselected, thumb dimmed) into the top-right of each thumbnail; the preview "eye" button sits top-left. Returns one of `("download", [indices]) | ("skip", None) | ("unsave", None) | ("cancel", None)`.
 - **`ThumbnailPrefetcher`** — background thread that fetches sidecar thumbnails up to `max_ahead=3` posts in advance so the picker opens instantly. `enqueue` / `get_or_fetch` (blocking) / `evict` / `cancel`.
 - **`BackgroundDownloader`** — single worker thread with a bounded queue (`maxsize=3`) that runs the download + archive for a post while the picker moves on to the next one. A full queue blocks the picker on purpose (back-pressure).
 - **`Tooltip`** — themed hover tip (450ms delay). Every main-window button gets one from `App.BUTTON_TIPS` via `_add_tooltips`; add a line there when you add a button.
@@ -84,7 +84,7 @@ Password and 2FA prompts use `App._ask_text`, a modal card in the app's palette 
 - **Instagram endpoints are fragile.** `archive_api.py` documents which host (`www.instagram.com`, not `i.instagram.com`) and which csrftoken cookie (the `.instagram.com`-domain one) actually work. The iPhone API path hangs. If archive starts failing, run `diagnose_archive.py` to probe each endpoint variant.
 - **Instagram back-off.** Any `feedback_required` / `checkpoint_required` / `challenge_required` / 429 / login-redirect (`archive_api.is_block_error`) stops the whole run, logs a plain explanation, and stores `accounts.<user>.blocked_until` (now + `BLOCK_COOLDOWN_SECS`, 1h) in `config.json`. `_preflight` asks before sending more requests while that's in the future.
 - **`_archive_disabled_reason` is sticky per run.** It's the signal that "archive is broken right now, don't keep hammering" — preserved on purpose.
-- **`sv_ttk` doesn't respect inline colours on `ttk.Button`.** The carousel picker uses raw `tk.Button` for the coloured Download/Skip/Unsave/Cancel buttons.
+- **`sv_ttk` doesn't respect inline colours on `ttk.Button`.** Buttons everywhere (including the carousel picker) use sv_ttk styles: `Accent.TButton` for the main action, plain `TButton` otherwise. Don't try to colour them.
 - **`Pillow` is optional.** Without it, the carousel picker is disabled and the app downloads every asset of every carousel.
 - **Single-file GUI on purpose.** Don't fragment `instagram_downloader.py` into a package unless the user asks.
 
