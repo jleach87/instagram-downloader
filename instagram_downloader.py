@@ -49,51 +49,6 @@ MEDIA_EXTS = {".jpg", ".jpeg", ".png", ".mp4"}
 SHORTCODE_RE = re.compile(r"instagram\.com/(?:p|reel|tv)/([A-Za-z0-9_-]+)")
 ARCHIVED_COLLECTION_NAME = "Archived"
 
-# ---------- themes ----------
-# Every colour the main window uses comes from one of these palettes. ttk
-# widgets are drawn with the built-in "clam" theme so that every colour
-# (including accent buttons, combobox fields and the progress bar) follows
-# the palette; sv_ttk's image-based widgets can't be recoloured.
-THEMES: dict[str, dict[str, str]] = {
-    "dusk": {
-        "label": "Dusk",
-        "bg": "#17111c", "panel": "#221828", "panel2": "#2e2135", "border": "#3d2c45",
-        "field": "#120d16", "ink": "#f5ecf3", "mute": "#b19ca9", "mute2": "#7d6a76",
-        "accent": "#e1306c", "accent_hover": "#f04a80", "accent_ink": "#ffffff",
-        "accent_bg": "#4f1d36", "link": "#ff8fb4",
-        "ok": "#7ddc95", "err": "#ff7a85",
-        "ui_font": "Segoe UI", "ui_bold": "Segoe UI Semibold", "mono": "Consolas",
-    },
-    "paper": {
-        "label": "Paper",
-        "bg": "#efebe3", "panel": "#fbf9f4", "panel2": "#f1ece2", "border": "#ddd6c8",
-        "field": "#f5f1e8", "ink": "#2a2620", "mute": "#776f63", "mute2": "#a59d90",
-        "accent": "#c2532d", "accent_hover": "#d6653c", "accent_ink": "#ffffff",
-        "accent_bg": "#f4ddd2", "link": "#b4471f",
-        "ok": "#3b7f49", "err": "#b8382a",
-        "ui_font": "Segoe UI", "ui_bold": "Segoe UI Semibold", "mono": "Consolas",
-    },
-    "nord": {
-        "label": "Nord",
-        "bg": "#2b303b", "panel": "#353c4a", "panel2": "#404859", "border": "#4a5368",
-        "field": "#2b303b", "ink": "#eceff4", "mute": "#a7b1c2", "mute2": "#7a8496",
-        "accent": "#88c0d0", "accent_hover": "#9fd0dd", "accent_ink": "#1f2530",
-        "accent_bg": "#3e5a69", "link": "#8fbcbb",
-        "ok": "#a3be8c", "err": "#e07a83",
-        "ui_font": "Segoe UI", "ui_bold": "Segoe UI Semibold", "mono": "Consolas",
-    },
-    "phosphor": {
-        "label": "Phosphor",
-        "bg": "#070a07", "panel": "#0d120d", "panel2": "#152015", "border": "#1f3a22",
-        "field": "#050705", "ink": "#c6f6c9", "mute": "#6fb176", "mute2": "#3f6c44",
-        "accent": "#3ee07a", "accent_hover": "#6cf09a", "accent_ink": "#03140a",
-        "accent_bg": "#123a20", "link": "#3ee07a",
-        "ok": "#3ee07a", "err": "#ff6b5e",
-        "ui_font": "Consolas", "ui_bold": "Consolas", "mono": "Consolas", "small": 8,
-    },
-}
-DEFAULT_THEME = "dusk"
-
 
 def load_json(path: Path, default):
     try:
@@ -785,10 +740,10 @@ class App:
         root.title("Instagram Downloader")
         root.geometry("760x820")
         root.minsize(680, 640)
+        self._apply_theme()
 
         raw_cfg = load_json(CONFIG_PATH, {"download_folder": "", "last_used_account": "", "accounts": {}})
         self.cfg, migrated = migrate_cfg(raw_cfg)
-        self._apply_theme(self.cfg.get("theme", DEFAULT_THEME))
         _dl = load_json(DOWNLOADED_PATH, {"shortcodes": [], "history": []})
         self.downloaded = set(_dl.get("shortcodes", []))
         self.history: list[dict] = list(_dl.get("history", []))
@@ -820,101 +775,42 @@ class App:
 
     # ---------- UI ----------
 
-    def _apply_theme(self, name: str) -> None:
-        t = THEMES.get(name) or THEMES[DEFAULT_THEME]
-        self.theme_name = name if name in THEMES else DEFAULT_THEME
-        self._bg = t["bg"]
-        self._panel = t["panel"]
-        self._panel2 = t["panel2"]
-        self._border = t["border"]
-        self._field = t["field"]
-        self._ink = t["ink"]
-        self._mute = t["mute"]
-        self._mute2 = t["mute2"]
-        self._accent = t["accent"]
-        self._accent_hover = t["accent_hover"]
-        self._accent_ink = t["accent_ink"]
-        self._accent_bg = t["accent_bg"]
-        self._link = t["link"]
-        self._status_idle = t["mute"]
-        self._status_ok = t["ok"]
-        self._status_err = t["err"]
-        self._log_bg = t["field"]
-        self._log_fg = t["ink"]
-        self._font = t["ui_font"]
-        self._font_bold = t["ui_bold"]
-        self._mono = t["mono"]
-        self._small = int(t.get("small", 9))
-
+    def _apply_theme(self) -> None:
+        sv_ttk.set_theme("dark")
         style = ttk.Style()
-        style.theme_use("clam")
-        ui_font = (self._font, 10)
-        ui_font_bold = (self._font_bold, 10)
-        style.configure(
-            ".", background=self._panel, foreground=self._ink, font=ui_font,
-            bordercolor=self._border, lightcolor=self._panel, darkcolor=self._panel,
-            troughcolor=self._field, fieldbackground=self._field,
-            selectbackground=self._accent, selectforeground=self._accent_ink,
-            insertcolor=self._ink, focuscolor=self._accent,
-        )
-        style.configure("TLabel", background=self._panel, foreground=self._ink)
+        ui_font = ("Segoe UI", 10)
+        ui_font_bold = ("Segoe UI Semibold", 10)
+        for widget in ("TLabel", "TButton", "TEntry", "TRadiobutton", "TCheckbutton", "TLabelframe.Label"):
+            style.configure(widget, font=ui_font)
+        style.configure("Accent.TButton", font=ui_font_bold)
+        # Smaller rounded buttons for the secondary toolbar (same look as Remove).
+        style.configure("Toolbar.TButton", font=("Segoe UI", 9))
         style.configure("Status.TLabel", font=ui_font_bold)
+        # Slimmer progress bar — lives in a status strip now, not its own row.
+        style.configure("TProgressbar", thickness=6)
 
-        # Neutral buttons (Remove, Change, dialog buttons).
-        style.configure(
-            "TButton", background=self._panel2, foreground=self._ink,
-            bordercolor=self._border, lightcolor=self._panel2, darkcolor=self._panel2,
-            padding=(12, 5), relief="flat", focusthickness=0,
-        )
-        style.map(
-            "TButton",
-            background=[("disabled", self._panel), ("pressed", self._border), ("active", self._border)],
-            foreground=[("disabled", self._mute2)],
-            lightcolor=[("active", self._border)], darkcolor=[("active", self._border)],
-        )
-        # Accent buttons (Log in, Fetch) and the big primary action.
-        for name_, font, pad in (("Accent.TButton", ui_font_bold, (14, 5)),
-                                 ("Primary.TButton", (self._font_bold, 12), (20, 10))):
-            style.configure(
-                name_, background=self._accent, foreground=self._accent_ink, font=font,
-                bordercolor=self._accent, lightcolor=self._accent, darkcolor=self._accent,
-                padding=pad, relief="flat",
-            )
-            style.map(
-                name_,
-                background=[("disabled", self._panel2), ("pressed", self._accent_hover), ("active", self._accent_hover)],
-                foreground=[("disabled", self._mute2)],
-                bordercolor=[("disabled", self._border)],
-                lightcolor=[("disabled", self._panel2), ("active", self._accent_hover)],
-                darkcolor=[("disabled", self._panel2), ("active", self._accent_hover)],
-            )
+        # Palette — sv_ttk dark uses near-black canvas. Cards are a step lighter.
+        self._bg = "#1c1c1c"
+        self._panel = "#262626"
+        self._panel2 = "#2e2e2e"
+        self._border = "#3a3a3a"
+        self._ink = "#e6e6e6"
+        self._mute = "#9a9a9a"
+        self._mute2 = "#6f6f6f"
+        self._accent = "#5aa3ff"
+        self._accent_bg = "#1f3a5b"
+        self._status_idle = "#cfcfcf"
+        self._status_ok = "#5fb878"
+        self._status_err = "#ff7676"
+        self._log_bg = "#1c1c1c"
+        self._log_fg = "#e6e6e6"
 
+        # Bigger, bolder primary action button — has its own font/padding.
         style.configure(
-            "TCombobox", fieldbackground=self._field, background=self._panel2,
-            foreground=self._ink, arrowcolor=self._mute, bordercolor=self._border,
-            lightcolor=self._field, darkcolor=self._field, padding=(6, 4),
+            "Primary.TButton",
+            font=("Segoe UI Semibold", 12),
+            padding=(20, 10),
         )
-        style.map(
-            "TCombobox",
-            fieldbackground=[("readonly", self._field)],
-            bordercolor=[("focus", self._accent)],
-            arrowcolor=[("active", self._ink)],
-        )
-        self.root.option_add("*TCombobox*Listbox.background", self._field)
-        self.root.option_add("*TCombobox*Listbox.foreground", self._ink)
-        self.root.option_add("*TCombobox*Listbox.selectBackground", self._accent)
-        self.root.option_add("*TCombobox*Listbox.selectForeground", self._accent_ink)
-
-        style.configure(
-            "TProgressbar", thickness=6, borderwidth=0, background=self._accent, troughcolor=self._field,
-            bordercolor=self._field, lightcolor=self._accent, darkcolor=self._accent,
-        )
-        style.configure(
-            "Vertical.TScrollbar", background=self._panel2, troughcolor=self._field,
-            bordercolor=self._field, arrowcolor=self._mute, lightcolor=self._panel2,
-            darkcolor=self._panel2, gripcount=0,
-        )
-        style.map("Vertical.TScrollbar", background=[("active", self._border)])
 
     def _known_accounts(self) -> list[str]:
         """Union of accounts known from cfg and from <user>.session files on disk."""
@@ -948,7 +844,7 @@ class App:
         if label:
             tk.Label(
                 outer, text=label.upper(), bg=self._panel, fg=self._mute2,
-                font=(self._font_bold, 9), anchor="w",
+                font=("Segoe UI Semibold", 9), anchor="w",
             ).pack(fill="x", padx=16, pady=(12, 6))
             inner = tk.Frame(outer, bg=self._panel)
             inner.pack(fill="both", expand=True, padx=16, pady=(0, 14))
@@ -970,7 +866,7 @@ class App:
             canvas.create_oval(2, 2, size - 2, size - 2,
                                fill=self._panel2, outline=self._border, width=1)
             canvas.create_text(size // 2, size // 2, text="?",
-                               fill=self._mute, font=(self._font_bold, 14))
+                               fill=self._mute, font=("Segoe UI Semibold", 14))
             return
         # Deterministic-ish color from the username (so each account looks different).
         palette = [
@@ -987,62 +883,27 @@ class App:
         canvas.create_text(
             size // 2, size // 2 + 1,
             text=username[0].upper(), fill="white",
-            font=(self._font_bold, int(size * 0.45)),
+            font=("Segoe UI Semibold", int(size * 0.45)),
         )
 
     def _build_segmented(self, parent: tk.Widget, options: list[tuple[str, str]]) -> tk.Frame:
-        """Render `self.mode_var` as a segmented control. `options` is [(value, label), ...]."""
-        seg = tk.Frame(
-            parent, bg=self._field, padx=3, pady=3,
-            highlightthickness=1, highlightbackground=self._border,
-        )
-        self._mode_buttons: dict[str, tk.Button] = {}
-
-        def repaint() -> None:
-            current = self.mode_var.get()
-            for value, btn in self._mode_buttons.items():
-                if value == current:
-                    btn.configure(bg=self._accent_bg, fg=self._ink, activebackground=self._accent_bg)
-                else:
-                    btn.configure(bg=self._field, fg=self._mute, activebackground=self._panel2)
-
-        def select(value: str) -> None:
-            self.mode_var.set(value)
-            repaint()
-
+        """Render `self.mode_var` as a pair of rounded toggle buttons.
+        `options` is [(value, label), ...]. sv_ttk's Toggle.TButton style
+        shows the selected one in the accent colour."""
+        seg = tk.Frame(parent, bg=self._panel)
+        self._mode_buttons: dict[str, ttk.Radiobutton] = {}
         for value, label in options:
-            btn = tk.Button(
-                seg, text=label, bd=0, padx=16, pady=5, highlightthickness=0, relief="flat",
-                bg=self._field, fg=self._mute,
-                activebackground=self._panel2, activeforeground=self._ink,
-                font=(self._font, 10), cursor="hand2",
-                command=lambda v=value: select(v),
+            btn = ttk.Radiobutton(
+                seg, text=label, value=value, variable=self.mode_var,
+                style="Toggle.TButton", cursor="hand2",
             )
-            btn.pack(side="left", padx=1)
+            btn.pack(side="left", padx=(0, 6))
             self._mode_buttons[value] = btn
-        repaint()
-        # Repaint if the var changes from somewhere else.
-        self.mode_var.trace_add("write", lambda *_: repaint())
         return seg
 
-    def _toolbar_button(self, parent: tk.Widget, text: str, command) -> tk.Button:
-        """Flat, muted button used in the secondary toolbar at the bottom of the saved card."""
-        btn = tk.Button(
-            parent, text=text, command=command, bd=0,
-            bg=self._panel, fg=self._mute,
-            activebackground=self._panel2, activeforeground=self._ink,
-            disabledforeground=self._mute2,
-            font=(self._font, self._small), padx=8, pady=6, cursor="hand2",
-            highlightthickness=0, relief="flat",
-        )
-        def on_enter(_e):
-            if btn["state"] != "disabled":
-                btn.configure(bg=self._panel2, fg=self._ink)
-        def on_leave(_e):
-            btn.configure(bg=self._panel, fg=self._mute)
-        btn.bind("<Enter>", on_enter)
-        btn.bind("<Leave>", on_leave)
-        return btn
+    def _toolbar_button(self, parent: tk.Widget, text: str, command) -> ttk.Button:
+        """Small rounded button used in the secondary toolbar at the bottom of the saved card."""
+        return ttk.Button(parent, text=text, command=command, style="Toolbar.TButton", cursor="hand2")
 
     def _build_ui(self) -> None:
         # All state vars first so helpers can reference them.
@@ -1086,7 +947,7 @@ class App:
         name_row.pack(fill="x", anchor="w")
         self.account_combo = ttk.Combobox(
             name_row, textvariable=self.username_var,
-            values=self._known_accounts(), width=22, font=(self._font, 10),
+            values=self._known_accounts(), width=22,
         )
         self.account_combo.pack(side="left")
         self.account_combo.bind("<<ComboboxSelected>>", lambda e: self._on_account_chosen())
@@ -1094,7 +955,7 @@ class App:
         self.status_lbl = tk.Label(
             info_col, textvariable=self.status_var,
             bg=self._panel, fg=self._status_err,
-            font=(self._font_bold, 10), anchor="w",
+            font=("Segoe UI Semibold", 10), anchor="w",
         )
         self.status_lbl.pack(fill="x", anchor="w", pady=(4, 0))
 
@@ -1116,7 +977,7 @@ class App:
         path_entry = tk.Entry(
             folder_row, textvariable=self.folder_var,
             bg=self._panel, fg=self._ink, bd=0, relief="flat",
-            insertbackground=self._ink, font=(self._mono, 10),
+            insertbackground=self._ink, font=("Consolas", 10),
             highlightthickness=0,
         )
         path_entry.pack(side="left", fill="x", expand=True)
@@ -1132,19 +993,11 @@ class App:
         meta_row.pack(fill="x")
         seg = self._build_segmented(meta_row, [("only_new", "Only new"), ("all", "All saved")])
         seg.pack(side="left")
-        # check_btn still exists for _refresh_button_state, but presented as a text link.
         meta_right = tk.Frame(meta_row, bg=self._panel)
         meta_right.pack(side="right")
         tk.Label(meta_right, textvariable=self.count_var, bg=self._panel, fg=self._mute,
-                 font=(self._font, 10)).pack(side="left", padx=(0, 10))
-        self.check_btn = tk.Button(
-            meta_right, text="Recheck", command=self.on_check_counts,
-            bd=0, bg=self._panel, fg=self._link,
-            activebackground=self._panel, activeforeground=self._accent_hover,
-            disabledforeground=self._mute2,
-            font=(self._font, 10, "underline"), cursor="hand2",
-            highlightthickness=0, relief="flat",
-        )
+                 font=("Segoe UI", 10)).pack(side="left", padx=(0, 10))
+        self.check_btn = ttk.Button(meta_right, text="Recheck", command=self.on_check_counts, cursor="hand2")
         self.check_btn.pack(side="left")
 
         # Primary action button.
@@ -1159,13 +1012,13 @@ class App:
         toolbar = tk.Frame(saved_body, bg=self._panel)
         toolbar.pack(fill="x", pady=(8, 0))
         self.retry_archive_btn = self._toolbar_button(toolbar, "⟲  Retry archive failures", self.on_retry_archive)
-        self.retry_archive_btn.pack(side="left")
+        self.retry_archive_btn.pack(side="left", padx=(0, 6))
         self.review_skipped_btn = self._toolbar_button(toolbar, "↩  Review skipped", self.on_review_skipped)
-        self.review_skipped_btn.pack(side="left")
+        self.review_skipped_btn.pack(side="left", padx=(0, 6))
         self.test_btn = self._toolbar_button(toolbar, "⏵  Test archive", self.on_test_archive)
-        self.test_btn.pack(side="left")
+        self.test_btn.pack(side="left", padx=(0, 6))
         self.review_btn = self._toolbar_button(toolbar, "📜  Recent downloads", self.on_review_recent)
-        self.review_btn.pack(side="left")
+        self.review_btn.pack(side="left", padx=(0, 6))
         # Reload anchored to the right of the toolbar.
         self._toolbar_button(toolbar, "⟳  Reload app", self.on_relaunch).pack(side="right")
 
@@ -1175,14 +1028,8 @@ class App:
         url_body = self._card_body(url_card)
         url_row = tk.Frame(url_body, bg=self._panel)
         url_row.pack(fill="x")
-        url_entry = tk.Entry(
-            url_row, textvariable=self.url_var,
-            bg=self._field, fg=self._ink, bd=0, relief="flat",
-            insertbackground=self._ink, font=(self._mono, 10),
-            highlightthickness=1, highlightbackground=self._border, highlightcolor=self._accent,
-        )
-        url_entry.configure()
-        url_entry.pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 8))
+        url_entry = ttk.Entry(url_row, textvariable=self.url_var, font=("Consolas", 10))
+        url_entry.pack(side="left", fill="x", expand=True, ipady=3, padx=(0, 8))
         self.fetch_btn = ttk.Button(url_row, text="Fetch", command=self.on_fetch_url, style="Accent.TButton")
         self.fetch_btn.pack(side="left")
 
@@ -1198,7 +1045,7 @@ class App:
         self.progress = ttk.Progressbar(progress_row, orient="horizontal", mode="determinate")
         self.progress.pack(side="left", fill="x", expand=True)
         tk.Label(progress_row, textvariable=self.progress_var,
-                 bg=self._panel, fg=self._mute, font=(self._font, 9),
+                 bg=self._panel, fg=self._mute, font=("Segoe UI", 9),
                  width=36, anchor="e").pack(side="left", padx=(12, 0))
 
         tk.Frame(activity_body, bg=self._border, height=1).pack(fill="x", pady=(10, 0))
@@ -1210,30 +1057,22 @@ class App:
         log_header = tk.Frame(activity_body, bg=self._panel, cursor="hand2")
         log_header.pack(fill="x", pady=(8, 0))
         self.log_chevron = tk.Label(log_header, text="▾", bg=self._panel, fg=self._mute,
-                                    font=(self._font, 10), cursor="hand2")
+                                    font=("Segoe UI", 10), cursor="hand2")
         self.log_chevron.pack(side="left")
         log_title = tk.Label(log_header, text="Log", bg=self._panel, fg=self._ink,
-                             font=(self._font_bold, 10), cursor="hand2")
+                             font=("Segoe UI Semibold", 10), cursor="hand2")
         log_title.pack(side="left", padx=(4, 0))
         log_count = tk.Label(log_header, textvariable=self.log_count_var, bg=self._panel,
-                             fg=self._mute2, font=(self._font, 9), cursor="hand2")
+                             fg=self._mute2, font=("Segoe UI", 9), cursor="hand2")
         log_count.pack(side="left", padx=(8, 0))
         for w in (log_header, self.log_chevron, log_title, log_count):
             w.bind("<Button-1>", lambda _e: self._toggle_log())
 
         self.log_widget = scrolledtext.ScrolledText(
             activity_body, height=10, wrap="word", state="disabled",
-            font=(self._mono, 10), background=self._log_bg, foreground=self._log_fg,
+            font=("Consolas", 10), background=self._log_bg, foreground=self._log_fg,
             insertbackground=self._log_fg, borderwidth=0, relief="flat",
-            highlightthickness=0, padx=8, pady=6,
         )
-        # Swap ScrolledText's classic tk scrollbar for a themed ttk one.
-        self.log_widget.vbar.pack_forget()
-        self.log_widget.vbar = ttk.Scrollbar(self.log_widget.frame, orient="vertical",
-                                             command=self.log_widget.yview)
-        self.log_widget.vbar.pack(side="right", fill="y")
-        self.log_widget.configure(yscrollcommand=self.log_widget.vbar.set)
-        self.log_widget.frame.configure(bg=self._log_bg)
         self.log_widget.tag_configure("ts", foreground=self._mute2)
         self.log_collapsed = False
         self._set_log_collapsed(bool(self.cfg.get("log_collapsed", False)), persist=False)
