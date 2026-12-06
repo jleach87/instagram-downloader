@@ -6,7 +6,7 @@
 
 A Windows desktop app (Tkinter + `instaloader`) that downloads a user's **Instagram saved posts** to a local folder, then moves each post into an Instagram-side collection called **"Archived"** so it disappears from the default Saved view. Carousel posts open a picker so the user can choose which assets to keep.
 
-Single-user, no server, no DB. State lives in three files next to the script.
+Supports multiple Instagram accounts (one at a time), no server, no DB. State lives in three files next to the script.
 
 ## Run it
 
@@ -16,47 +16,61 @@ python instagram_downloader.py  # equivalent
 python diagnose_archive.py <user> <shortcode>  # debug archive API (console only)
 ```
 
+The code is in a private GitHub repo. `*.session`, `config.json` and `downloaded.json` are gitignored on purpose: never commit them (the session file is a live Instagram login).
+
 Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carousel picker), `requests`.
 
 ## File map
 
 | File | Purpose |
 |---|---|
-| `instagram_downloader.py` | Tk GUI, worker threads, download orchestration, carousel picker, history. Single file, ~1900 lines. |
+| `instagram_downloader.py` | Tk GUI, worker threads, download orchestration, carousel picker, history. Single file, ~2000 lines. |
 | `archive_api.py` | Pure-function HTTP layer for Instagram "Saved collections": `list_collections`, `ensure_archived_collection`, `move_to_archived`, `remove_from_saved`. No Tk imports — `importlib.reload`-friendly. |
 | `diagnose_archive.py` | Standalone CLI probe for Instagram archive endpoints. Not wired into the GUI; use when IG changes endpoint shape. |
 | `workflows.html` | **Visual wireframe of every workflow.** Open in a browser. |
-| `config.json` | `username`, `download_folder`, `archived_collection_id`. |
-| `downloaded.json` | `shortcodes` (dedupe set) + `history` (list of `{shortcode, downloaded_at, outcome, archived}`). |
-| `<username>.session` | instaloader's pickled cookie jar; auto-loaded on next login. |
+| `ui_mockup.html` | Before/after mockup of the card-based main window. Fully implemented; kept as the design reference. |
+| `config.json` | `download_folder` (global), `last_used_account`, `accounts: {<user>: {archived_collection_id}}`, `log_collapsed`. Old flat single-account configs are migrated on launch by `migrate_cfg`. |
+| `downloaded.json` | `shortcodes` (dedupe set) + `history` (list of `{shortcode, downloaded_at, outcome, archived, account}`). Dedupe is across **all** accounts. `outcome` is `downloaded`, `skipped` or `unsaved`. |
+| `<username>.session` | instaloader's pickled cookie jar, one per account; auto-loaded on next login. Any `*.session` on disk shows up in the account dropdown. |
 
 ## Key classes in `instagram_downloader.py`
 
 - **`App`** — the Tk window. UI build + all worker entry points.
 - **`CarouselPickerDialog`** — modal grid for picking which children of a sidecar post to download. Auto-sized to maximise per-thumb area; re-rasterises on resize (80ms debounce). Returns one of `("download", [indices]) | ("skip", None) | ("unsave", None) | ("cancel", None)`.
 - **`ThumbnailPrefetcher`** — background thread that fetches sidecar thumbnails up to `max_ahead=3` posts in advance so the picker opens instantly. `enqueue` / `get_or_fetch` (blocking) / `evict` / `cancel`.
+- **`BackgroundDownloader`** — single worker thread with a bounded queue (`maxsize=3`) that runs the download + archive for a post while the picker moves on to the next one. A full queue blocks the picker on purpose (back-pressure).
 - **`RecentDownloadsDialog`** — read-only list of the last 10 history entries with archive-status badges.
 
 ## Workflows (see `workflows.html` for diagrams)
 
-1. **Login** — `on_login`. Try `<user>.session` first; fall back to password + optional 2FA. Saves session on success.
+1. **Login / switch account** — `on_login`. Try `<user>.session` first; fall back to password + optional 2FA. Saves session on success, then `_switch_account` resets run-scoped archive state and loads that account's collection ID. Picking another known account in the dropdown logs into it. **Remove** deletes the session file and the config entry but keeps history.
 2. **Download saved** — `_download_saved_worker`. Mode `only_new` (skip shortcodes already in `downloaded.json`) or `all`. Uses a lookahead deque + `ThumbnailPrefetcher`. Per-post pipeline: pick (carousel) → download → rename → archive → record history.
 3. **Single URL** — `on_fetch_url` → regex shortcode → `Post.from_shortcode` → `_handle_post` (same per-post pipeline).
 4. **Carousel picker** — only triggers for `GraphSidecar` posts with `mediacount >= 2` when Pillow is available.
 5. **Archive on Instagram** — `_try_archive` → `_move_to_archived`. Lazily resolves the "Archived" collection ID (`list_collections`, else `ensure_archived_collection` creates it seeded with the current media). **First archive failure disables archiving for the rest of the run** (`_archive_disabled_reason`); local downloads still continue.
 6. **Unsave** — "Unsave" button in the picker calls `archive_api.remove_from_saved` and records the post as `outcome=unsaved` so it isn't re-prompted next run.
 7. **Test archive** — `_test_archive_worker`. Runs the full pipeline on the first not-yet-downloaded saved post.
-8. **Check counts** — `_check_counts_worker`. Iterates all saved posts and reports `N new of T total`.
+8. **Check counts** — `_check_counts_worker` (the **Recheck** link). Iterates all saved posts and reports `N new of T total`; the primary button label then reads "Download N new saved posts".
+9. **Retry archive failures** — `_retry_archive_worker`. Re-runs the archive move for history entries with `outcome=downloaded, archived=false`, backing off on rate limits and saving after each one.
+10. **Review skipped** — `_download_saved_worker("review_skipped")`. Re-opens the picker for posts whose latest outcome is `skipped`.
+11. **Reload app** — `on_relaunch`. Restarts the process (asks first if a download is running).
 
 ## File-naming convention
 
 Downloads end up as `YYYY-MM-DD.ext` in the chosen folder. Same-day collisions append `-2`, `-3`, ... Carousel children are renamed in batch by `rename_and_cleanup` after instaloader drops them into a `<shortcode>/` temp dir.
 
+## Main window layout
+
+Cards, top to bottom: Account (avatar, dropdown, status, Log in / Remove), Download folder, Saved posts (Only new / All saved toggle, Recheck, primary Download button, secondary toolbar), Single post URL, Progress / Log. Card helpers are `_make_card` / `_card_body`; toolbar buttons come from `_toolbar_button`.
+
+The log is collapsible: click the **Log** header row (`_toggle_log`). Collapsed state persists in `config.json` as `log_collapsed`. Each line is prefixed with an `HH:MM:SS` timestamp captured when `log()` is called, not when the queue drains.
+
 ## Threading model
 
 - Tk main loop on the main thread.
 - One worker `threading.Thread` per user action (login / download / test / check). UI updates from the worker go through `self._ui(fn)` → `root.after(0, fn)`.
-- Log messages cross threads via `self.log_queue` (drained by `_poll_log_queue` every 100ms).
+- Log messages cross threads via `self.log_queue` as `(timestamp, message)` tuples (drained by `_poll_log_queue` every 100ms).
+- Per-post download + archive runs on the `BackgroundDownloader` thread; `self._history_lock` guards `self.downloaded` / `self.history`.
 - `ThumbnailPrefetcher` is its own daemon thread, coordinated by a `Condition`.
 
 ## Things to know before changing things
@@ -73,4 +87,4 @@ Open `workflows.html` in a browser for boxed flow diagrams of every workflow abo
 
 ## Working in `instagram_downloader.py`
 
-The file is ~1900 lines and exceeds the Read token cap in one shot. Don't read it whole. Use `Grep -n <symbol>` (or grep for one of the `# ---------- … ----------` section headers) to locate the line, then `Read` with `offset` + `limit`. The class/method list above is your TOC.
+The file is ~2000 lines and exceeds the Read token cap in one shot. Don't read it whole. Use `Grep -n <symbol>` (or grep for one of the `# ---------- … ----------` section headers) to locate the line, then `Read` with `offset` + `limit`. The class/method list above is your TOC.

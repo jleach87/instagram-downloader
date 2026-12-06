@@ -6,7 +6,7 @@ Usage:
     python diagnose_archive.py <username> <shortcode_of_a_saved_post>
 
 Example:
-    python diagnose_archive.py guyforguyz DXRj8FrEewz
+    python diagnose_archive.py <username> <shortcode>
 """
 from __future__ import annotations
 
