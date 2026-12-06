@@ -122,3 +122,29 @@ def test_known_accounts_merges_cfg_and_session_files(app, app_module, tmp_path):
     (tmp_path / "charlie.session").touch()
     (tmp_path / "alpha.session").touch()
     assert app._known_accounts() == ["alpha", "bravo", "charlie"]
+
+
+def test_record_history_stores_owner_for_downloads(app, app_module):
+    app._record_history("ABC", "downloaded", True, owner="some.creator")
+    app._record_history("XYZ", "skipped", False)
+    saved = app_module.load_json(app_module.DOWNLOADED_PATH, None)
+    assert saved["history"][0]["owner"] == "some.creator"
+    assert "owner" not in saved["history"][1]
+
+
+def test_download_one_uses_creator_layout(app, app_module, tmp_path, monkeypatch):
+    from datetime import datetime as dt
+    out = tmp_path / "dl"
+    post = SimpleNamespace(shortcode="SC1", owner_username="some.creator",
+                           date_utc=dt(2024, 5, 1, 10, 0, 0), mediaid=1)
+
+    def fake_download_post(p, target):
+        d = out / target
+        d.mkdir(parents=True)
+        (d / "2024-05-01_10-00-00_UTC.jpg").write_bytes(b"img")
+    app.loader = SimpleNamespace(dirname_pattern="{target}", download_post=fake_download_post,
+                                 context=SimpleNamespace(_session=object()))
+    monkeypatch.setattr(app, "_try_archive", lambda p: False, raising=False)
+    app._download_one(post, out)
+    assert (out / "some.creator" / "some.creator - 2024-05-01.jpg").read_bytes() == b"img"
+    assert app.history[-1]["owner"] == "some.creator"

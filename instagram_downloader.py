@@ -95,7 +95,30 @@ def next_available_name(out_dir: Path, date_str: str, ext: str) -> Path:
     return out_dir / f"{date_str}-{n}{ext}"
 
 
-def rename_and_cleanup(temp_dir: Path, post_date: date, out_dir: Path, log) -> int:
+UNKNOWN_CREATOR = "_unknown creator"
+_WINDOWS_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+
+
+def creator_folder_name(username: str | None) -> str:
+    """A Windows-safe folder/file prefix for a post owner's username.
+    Instagram usernames are [a-z0-9._] so this is almost always the username
+    unchanged; it only guards against empty names, trailing dots and the
+    reserved device names Windows refuses."""
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", (username or "").strip()).rstrip(". ")
+    if not name:
+        return UNKNOWN_CREATOR
+    if name.lower() in _WINDOWS_RESERVED:
+        name = f"{name}_"
+    return name
+
+
+def rename_and_cleanup(temp_dir: Path, post_date: date, out_dir: Path, log, owner: str | None = None) -> int:
+    """Move a post's media out of its temp dir and give it its final name.
+
+    With `owner` (the creator's username), files go to
+    `out_dir/<owner>/<owner> - YYYY-MM-DD.ext`. Without it, the old flat
+    `out_dir/YYYY-MM-DD.ext`. Same-day collisions get -2, -3, ...
+    """
     if not temp_dir.exists():
         log(f"  (no folder {temp_dir.name} to process)")
         return 0
@@ -104,11 +127,20 @@ def rename_and_cleanup(temp_dir: Path, post_date: date, out_dir: Path, log) -> i
         key=lambda p: p.name,
     )
     date_str = post_date.strftime("%Y-%m-%d")
+    if owner is not None:
+        creator = creator_folder_name(owner)
+        dest_dir = out_dir / creator
+        stem = f"{creator} - {date_str}"
+        shown_prefix = f"{creator}/"
+    else:
+        dest_dir, stem, shown_prefix = out_dir, date_str, ""
+    if media:
+        dest_dir.mkdir(parents=True, exist_ok=True)
     moved = 0
     for media_file in media:
-        target = next_available_name(out_dir, date_str, media_file.suffix.lower())
+        target = next_available_name(dest_dir, stem, media_file.suffix.lower())
         shutil.move(str(media_file), str(target))
-        log(f"  -> {target.name}")
+        log(f"  -> {shown_prefix}{target.name}")
         moved += 1
     try:
         shutil.rmtree(temp_dir)
@@ -1757,17 +1789,21 @@ class App:
 
     # ---------- download workers ----------
 
-    def _record_history(self, shortcode: str, outcome: str, archived: bool) -> None:
-        """Append a history entry and persist the full downloaded.json (shortcodes + history)."""
+    def _record_history(self, shortcode: str, outcome: str, archived: bool, owner: str | None = None) -> None:
+        """Append a history entry and persist the full downloaded.json (shortcodes + history).
+        `owner` (the creator's username) is stored for downloads so files can be traced back."""
         with self._history_lock:
             self.downloaded.add(shortcode)
-            self.history.append({
+            entry = {
                 "shortcode": shortcode,
                 "downloaded_at": datetime.now().isoformat(timespec="seconds"),
                 "outcome": outcome,
                 "archived": archived,
                 "account": self.logged_in_user,
-            })
+            }
+            if owner is not None:
+                entry["owner"] = owner
+            self.history.append(entry)
             save_json(DOWNLOADED_PATH, {
                 "shortcodes": sorted(self.downloaded),
                 "history": self.history,
@@ -1802,9 +1838,19 @@ class App:
         assert self.loader is not None
         self.log(f"Downloading {post.shortcode} ({post.date_utc.date().isoformat()}) — {len(indices)} of {post.mediacount} assets...")
         download_selected_assets(self.loader, post, indices, out_dir)
-        rename_and_cleanup(out_dir / post.shortcode, post.date_utc.date(), out_dir, self.log)
+        owner = self._post_owner(post)
+        rename_and_cleanup(out_dir / post.shortcode, post.date_utc.date(), out_dir, self.log, owner=owner)
         archived = self._try_archive(post)
-        self._record_history(post.shortcode, "downloaded", archived)
+        self._record_history(post.shortcode, "downloaded", archived, owner=owner)
+
+    def _post_owner(self, post: Post) -> str:
+        """The creator's username, or a placeholder if Instagram didn't give one."""
+        try:
+            name = post.owner_username
+        except Exception as e:  # noqa: BLE001 - owner lookup can need a network call
+            self.log(f"  (could not read creator of {post.shortcode}: {e})")
+            return ""
+        return name or ""
 
     def _handle_post(
         self, post: Post, out_dir: Path,
@@ -1871,9 +1917,10 @@ class App:
             self.loader.download_post(post, target=post.shortcode)
         finally:
             self.loader.dirname_pattern = prev_dirname
-        rename_and_cleanup(temp_dir, post.date_utc.date(), out_dir, self.log)
+        owner = self._post_owner(post)
+        rename_and_cleanup(temp_dir, post.date_utc.date(), out_dir, self.log, owner=owner)
         archived = self._try_archive(post)
-        self._record_history(post.shortcode, "downloaded", archived)
+        self._record_history(post.shortcode, "downloaded", archived, owner=owner)
 
     def _check_counts_worker(self) -> None:
         assert self.loader is not None and self.logged_in_user is not None
