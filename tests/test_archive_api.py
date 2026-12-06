@@ -279,9 +279,11 @@ def test_iter_saved_media_pages_and_sleeps(fake_session, fake_response):
                             "more_available": False, "next_max_id": None}),
     ])
     sleeps = []
-    codes = [m["code"] for m in api.iter_saved_media(s, USER, page_delay=1.5, sleep=sleeps.append)]
+    ticks = iter([0.0, 0.5, 3.0])  # first request took 0.5s
+    codes = [m["code"] for m in api.iter_saved_media(
+        s, USER, min_interval=3.0, sleep=sleeps.append, clock=lambda: next(ticks))]
     assert codes == ["A", "B", "C"]
-    assert sleeps == [1.5]
+    assert sleeps == [2.5]  # only the rest of the 3s interval
     assert s.calls[0].url == api.SAVED_FEED_URL
     assert s.calls[0].params == {}
     assert s.calls[1].params == {"max_id": "NEXT"}
@@ -317,3 +319,19 @@ def test_iter_saved_media_other_error_is_not_a_block(fake_session, fake_response
         list(api.iter_saved_media(s, USER, sleep=lambda _: None))
     assert not isinstance(exc.value, api.InstagramBlockedError)
     assert not api.is_block_error(exc.value)
+
+
+def test_iter_saved_media_page_size_and_slow_responses_skip_sleep(fake_session, fake_response):
+    s = _session(fake_session, [
+        fake_response(200, {"status": "ok", "items": [{"media": _media("A")}],
+                            "more_available": True, "next_max_id": "N1"}),
+        fake_response(200, {"status": "ok", "items": [{"media": _media("B")}],
+                            "more_available": False}),
+    ])
+    sleeps = []
+    ticks = iter([0.0, 4.0, 4.0])  # first request took 4s, longer than the interval
+    list(api.iter_saved_media(s, USER, page_size=100, min_interval=3.0,
+                              sleep=sleeps.append, clock=lambda: next(ticks)))
+    assert sleeps == []
+    assert s.calls[0].params == {"count": 100}
+    assert s.calls[1].params == {"max_id": "N1", "count": 100}

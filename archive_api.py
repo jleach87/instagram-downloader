@@ -221,8 +221,10 @@ def remove_from_saved(
 def iter_saved_media(
     session: requests.Session,
     logged_in_user: str,
-    page_delay: float = 2.0,
+    page_size: int | None = None,
+    min_interval: float = 3.0,
     sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
 ) -> Iterator[dict[str, Any]]:
     """Yield the raw media dict of every saved post, newest first.
 
@@ -231,14 +233,22 @@ def iter_saved_media(
     legacy graphql/query hash Instagram now answers with 400 feedback_required
     for logged-in sessions (still true in instaloader 4.16.1).
 
-    Pauses `page_delay` seconds between pages so a full walk of a large saved
-    list doesn't look like a burst. Raises InstagramBlockedError when Instagram
+    `page_size` asks for that many posts per page (Instagram's default is
+    about 21; it honours up to at least 100). Fewer, larger pages mean fewer
+    requests, which is both faster and gentler.
+
+    Page requests start at least `min_interval` seconds apart. The time a
+    request itself takes counts toward that, so with slow responses there is
+    no extra wait at all, and a full walk never turns into a burst. Raises InstagramBlockedError when Instagram
     says to back off, RuntimeError for any other unexpected answer.
     """
     headers = _browser_headers(session, logged_in_user)
     max_id: str | None = None
     while True:
-        params = {"max_id": max_id} if max_id else {}
+        params: dict[str, Any] = {"max_id": max_id} if max_id else {}
+        if page_size:
+            params["count"] = page_size
+        started = clock()
         resp = session.get(SAVED_FEED_URL, params=params, headers=headers, timeout=20, allow_redirects=False)
         if _is_login_redirect(resp):
             raise InstagramBlockedError(f"{RATE_LIMIT_MARKER} (saved feed 302 -> login)")
@@ -261,4 +271,6 @@ def iter_saved_media(
         max_id = body.get("next_max_id")
         if not body.get("more_available") or not max_id:
             return
-        sleep(page_delay)
+        wait = min_interval - (clock() - started)
+        if wait > 0:
+            sleep(wait)
