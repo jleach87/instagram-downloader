@@ -344,8 +344,8 @@ def safe_tag(tag: str) -> str:
 
 
 def tag_label(tags) -> str:
-    """'legs, bulge' for the file name, or '' for no tags."""
-    return ", ".join(t for t in (safe_tag(t) for t in tags or []) if t)
+    """'shirtless legs bulge' for the file name, or '' for no tags."""
+    return " ".join(t for t in (safe_tag(t) for t in tags or []) if t)
 
 
 _ITEM_SUFFIX_RE = re.compile(r"_(\d{2,})$")
