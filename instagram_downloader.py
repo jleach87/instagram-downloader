@@ -10,6 +10,7 @@ is moved into the Instagram saved-collection named "Archived".
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 import math
 import os
 import queue
@@ -1379,6 +1380,271 @@ class CarouselPickerDialog:
         return self.result
 
 
+# ---------- library re-process (tag files already downloaded) ----------
+
+_LIB_REST_RE = re.compile(r"^(?:(?P<tags>.+?) - )?(?P<date>\d{4}-\d{2}-\d{2})(?:-(?P<n>\d+))?$")
+
+
+@dataclass
+class LibraryItem:
+    """A downloaded file in <download folder>/<creator>/, parsed from its name
+    `<creator> - [<tags> - ]YYYY-MM-DD[-N].ext`."""
+    path: Path
+    creator: str
+    date: str
+    tags: list[str]
+
+    @property
+    def is_video(self) -> bool:
+        return self.path.suffix.lower() == ".mp4"
+
+
+def parse_library_name(path: Path, creator: str) -> LibraryItem | None:
+    """Read creator/tags/date from a downloaded file's name, or None if it
+    isn't one of ours (wrong prefix, no date)."""
+    prefix = f"{creator} - "
+    if path.suffix.lower() not in MEDIA_EXTS or not path.name.startswith(prefix):
+        return None
+    m = _LIB_REST_RE.match(path.stem[len(prefix):])
+    if not m:
+        return None
+    raw = (m.group("tags") or "").replace(",", " ")  # a few early files joined tags with ", "
+    return LibraryItem(path=path, creator=creator, date=m.group("date"), tags=raw.split())
+
+
+def scan_library(root: Path, only_untagged: bool = True) -> list[LibraryItem]:
+    """Every downloaded file under root/<creator>/ (files loose in root, from
+    before creator folders, are left out). Creators are interleaved so a page
+    of 8 mixes creators; each creator's files run newest first."""
+    per_creator: list[list[LibraryItem]] = []
+    try:
+        folders = sorted((d for d in root.iterdir() if d.is_dir()), key=lambda d: d.name.lower())
+    except OSError:
+        return []
+    for folder in folders:
+        items = [it for f in folder.iterdir() if f.is_file()
+                 for it in [parse_library_name(f, folder.name)] if it is not None]
+        if only_untagged:
+            items = [it for it in items if not it.tags]
+        if items:
+            items.sort(key=lambda it: (it.date, it.path.name), reverse=True)
+            per_creator.append(items)
+    out: list[LibraryItem] = []
+    for row in range(max((len(c) for c in per_creator), default=0)):
+        out.extend(c[row] for c in per_creator if row < len(c))
+    return out
+
+
+def retag_file(item: LibraryItem, tags: list[str]) -> Path:
+    """Rename item's file in place for a new tag list: `<creator> - <tags> -
+    <date>`, or `<creator> - <date>` with none. Picks a free -2, -3 ...
+    suffix rather than overwrite anything; never deletes. Updates item."""
+    label = tag_label(tags)
+    stem = f"{item.creator} - {label} - {item.date}" if label else f"{item.creator} - {item.date}"
+    ext = item.path.suffix.lower()
+    current = item.path
+    if current.stem == stem or re.fullmatch(re.escape(stem) + r"-\d+", current.stem):
+        target = current  # already named for these tags
+    else:
+        target = next_available_name(current.parent, stem, ext)
+        if target.exists():  # belt and braces: never overwrite
+            raise FileExistsError(target)
+        current.rename(target)
+    item.path, item.tags = target, list(tags)
+    return target
+
+
+def library_thumbnail(item: LibraryItem, box: tuple[int, int]):
+    """A PIL thumbnail for a photo, or a video's first frame (gray tile if
+    PyAV can't read it)."""
+    img = None
+    try:
+        if item.is_video:
+            if AV_AVAILABLE:
+                with av.open(str(item.path)) as container:
+                    for frame in container.decode(video=0):
+                        img = frame.to_image()
+                        break
+        else:
+            with Image.open(item.path) as im:
+                img = im.convert("RGB")
+    except Exception:  # noqa: BLE001 - unreadable file: show a placeholder
+        img = None
+    if img is None:
+        img = Image.new("RGB", (box[0], int(box[0] * 1.25)), (60, 60, 60))
+    img.thumbnail(box)
+    return img
+
+
+
+class ReprocessDialog:
+    """Offline tagging of files already in the download folder: 8 per page,
+    creators mixed, the same tag chips as the picker. A tag click renames the
+    file in place right away (`retag_file`); nothing is ever deleted. Keys:
+    ← → or PgUp/PgDn page, 1–8 pick the item that Q W E R ... tag (the
+    mouse also picks it), Esc closes. Click a thumbnail to open the file."""
+
+    BG = "#1c1c1c"
+    PER_PAGE = 8
+    COLS = 4
+    THUMB = (210, 250)
+    FOCUS = "#0a84ff"
+
+    def __init__(self, parent: tk.Tk, root_dir: Path, tags: list[str], log) -> None:
+        self.root_dir = root_dir
+        self.tag_names = list(tags)
+        self.log = log
+        self.page = 0
+        self.focus = 0
+        self.items: list[LibraryItem] = []
+        self.photos: list = []
+        self.show_all = tk.BooleanVar(value=False)
+
+        self.win = tk.Toplevel(parent)
+        self.win.title(f"Re-process downloads — {root_dir}")
+        self.win.configure(bg=self.BG)
+        self.win.transient(parent)
+
+        top = tk.Frame(self.win, bg=self.BG)
+        top.pack(fill="x", padx=16, pady=(12, 4))
+        self.count_var = tk.StringVar()
+        tk.Label(top, textvariable=self.count_var, bg=self.BG, fg="#e6e6e6",
+                 font=("Segoe UI Semibold", 12)).pack(side="left")
+        ttk.Checkbutton(top, text="Show already-tagged too", variable=self.show_all,
+                        command=self.rescan).pack(side="right")
+
+        self.grid = tk.Frame(self.win, bg=self.BG)  # packed after the bottom bar so it never clips it
+        for c in range(self.COLS):
+            self.grid.grid_columnconfigure(c, weight=1, uniform="col")
+
+        bottom = tk.Frame(self.win, bg=self.BG)
+        bottom.pack(side="bottom", fill="x", padx=16, pady=(4, 14))
+        self.grid.pack(fill="both", expand=True, padx=10, pady=6)
+        self.prev_btn = ttk.Button(bottom, text="‹  Prev", command=lambda: self.goto(self.page - 1), cursor="hand2")
+        self.prev_btn.pack(side="left")
+        self.page_var = tk.StringVar()
+        tk.Label(bottom, textvariable=self.page_var, bg=self.BG, fg="#9a9a9a",
+                 font=("Segoe UI", 10)).pack(side="left", padx=12)
+        self.next_btn = ttk.Button(bottom, text="Next  ›", command=lambda: self.goto(self.page + 1), cursor="hand2")
+        self.next_btn.pack(side="left")
+        ttk.Button(bottom, text="Close", command=self.win.destroy, cursor="hand2").pack(side="right")
+        n = min(len(self.tag_names), len(VIEWER_TAG_KEYS))
+        keys = " ".join(VIEWER_TAG_KEYS[:n].upper())
+        tk.Label(bottom, text=f"← → page  ·  1–8 or mouse picks a photo  ·  {keys} tag it  ·  click photo to open",
+                 bg=self.BG, fg="#6f6f6f", font=("Segoe UI", 9)).pack(side="right", padx=12)
+
+        for key in ("<Left>", "<Prior>"):
+            self.win.bind(key, lambda _e: self.goto(self.page - 1))
+        for key in ("<Right>", "<Next>"):
+            self.win.bind(key, lambda _e: self.goto(self.page + 1))
+        for i in range(self.PER_PAGE):
+            self.win.bind(f"<KeyPress-{i + 1}>", lambda _e, k=i: self.set_focus(k))
+        for t_i, tag in enumerate(self.tag_names[:len(VIEWER_TAG_KEYS)]):
+            for k in (VIEWER_TAG_KEYS[t_i], VIEWER_TAG_KEYS[t_i].upper()):
+                self.win.bind(f"<KeyPress-{k}>", lambda _e, t=tag: self.toggle_tag(self.focus, t))
+        self.win.bind("<Escape>", lambda _e: self.win.destroy())
+
+        self.win.geometry("1040x840")
+        self.rescan()
+        self.win.focus_set()
+
+    # ---- data ----
+
+    def rescan(self) -> None:
+        self.items = scan_library(self.root_dir, only_untagged=not self.show_all.get())
+        self.goto(0)
+
+    @property
+    def pages(self) -> int:
+        return max(1, math.ceil(len(self.items) / self.PER_PAGE))
+
+    def page_items(self) -> list[LibraryItem]:
+        start = self.page * self.PER_PAGE
+        return self.items[start:start + self.PER_PAGE]
+
+    def toggle_tag(self, slot: int, tag: str) -> None:
+        items = self.page_items()
+        if not 0 <= slot < len(items):
+            return
+        item = items[slot]
+        have = set(item.tags)
+        have.symmetric_difference_update({tag})
+        # Known tags in tag-list order, then any others the file already had.
+        new = [t for t in self.tag_names if t in have] + [t for t in item.tags if t in have and t not in self.tag_names]
+        old_name = item.path.name
+        try:
+            retag_file(item, new)
+        except OSError as e:
+            self.log(f"Re-process: couldn't rename {old_name}: {e}")
+            return
+        self.log(f"Re-process: {item.creator}/{old_name} -> {item.path.name}")
+        self.set_focus(slot)
+        self._render_cell(slot)
+
+    # ---- drawing ----
+
+    def goto(self, page: int) -> None:
+        if not 0 <= page < self.pages:
+            return
+        self.page = page
+        self.focus = 0
+        for w in self.grid.winfo_children():
+            w.destroy()
+        self.cells: list[dict] = []
+        self.photos = []
+        for slot, item in enumerate(self.page_items()):
+            cell = tk.Frame(self.grid, bg=self.BG, highlightthickness=2, highlightbackground=self.BG)
+            cell.grid(row=slot // self.COLS, column=slot % self.COLS, padx=6, pady=6, sticky="n")
+            # Fixed-size box so square and portrait photos line up in rows.
+            thumb = tk.Label(cell, bg=self.BG, cursor="hand2", bd=0,
+                             width=self.THUMB[0], height=self.THUMB[1])
+            thumb.pack()
+            photo = ImageTk.PhotoImage(library_thumbnail(item, self.THUMB))
+            thumb.configure(image=photo)
+            self.photos.append(photo)
+            thumb.bind("<Button-1>", lambda _e, it=item: open_with_default_app(it.path))
+            caption = tk.Label(cell, bg=self.BG, fg="#cfcfcf", font=("Segoe UI", 9))
+            caption.pack(pady=(4, 0))
+            name = tk.Label(cell, bg=self.BG, fg="#6f6f6f", font=("Segoe UI", 8), wraplength=self.THUMB[0])
+            name.pack()
+            chips_row = tk.Frame(cell, bg=self.BG)
+            chips_row.pack(pady=(4, 0))
+            chips = {}
+            for t_i, tag in enumerate(self.tag_names):
+                chip = tk.Label(chips_row, text=tag, font=("Segoe UI", 9), padx=8, pady=1, cursor="hand2", bd=0)
+                chip.grid(row=t_i // 2, column=t_i % 2, padx=2, pady=2)
+                chip.bind("<Button-1>", lambda _e, k=slot, t=tag: self.toggle_tag(k, t))
+                chips[tag] = chip
+            for w in (cell, thumb, caption, name, chips_row, *chips.values()):
+                w.bind("<Enter>", lambda _e, k=slot: self.set_focus(k), add="+")
+            self.cells.append({"frame": cell, "caption": caption, "name": name, "chips": chips})
+            self._render_cell(slot)
+        total = len(self.items)
+        what = "files" if self.show_all.get() else "untagged files"
+        self.count_var.set(f"{total} {what}" if total else
+                           f"No {what} in creator folders under {self.root_dir}")
+        self.page_var.set(f"Page {self.page + 1} of {self.pages}")
+        self.prev_btn.configure(state="normal" if self.page > 0 else "disabled")
+        self.next_btn.configure(state="normal" if self.page < self.pages - 1 else "disabled")
+        self.set_focus(0)
+
+    def _render_cell(self, slot: int) -> None:
+        item = self.page_items()[slot]
+        cell = self.cells[slot]
+        cell["caption"].configure(text=f"{item.creator}  ·  {item.date}" + ("  ·  video" if item.is_video else ""))
+        cell["name"].configure(text=item.path.name)
+        for tag, chip in cell["chips"].items():
+            bg, fg = CarouselPickerDialog.CHIP_ON if tag in item.tags else CarouselPickerDialog.CHIP_OFF
+            chip.configure(bg=bg, fg=fg)
+
+    def set_focus(self, slot: int) -> None:
+        if not 0 <= slot < len(getattr(self, "cells", [])):
+            return
+        self.focus = slot
+        for k, cell in enumerate(self.cells):
+            cell["frame"].configure(highlightbackground=self.FOCUS if k == slot else self.BG)
+
+
 class RecentDownloadsDialog:
     """Read-only modal listing recent download-log entries (shortcode, time, archive status)."""
 
@@ -2051,6 +2317,8 @@ class App:
         path_entry.pack(side="left", fill="x", expand=True)
         self.change_btn = ttk.Button(folder_row, text="Change", command=self.on_browse)
         self.change_btn.pack(side="left", padx=(8, 0))
+        self.reprocess_btn = ttk.Button(folder_row, text="Re-process", command=self.on_reprocess, cursor="hand2")
+        self.reprocess_btn.pack(side="left", padx=(8, 0))
 
         # ---------- Saved-posts card ----------
         saved_card = self._make_card(body, label="Saved posts")
@@ -2181,6 +2449,8 @@ class App:
         "test_btn": "Run the full download + archive on just one saved post you haven't "
                     "downloaded yet, to check archiving works.",
         "review_btn": "Show your last 10 downloads and whether each one was archived.",
+        "reprocess_btn": "Tag photos you've already downloaded, 8 at a time, without logging "
+                         "in. Tagging renames the file to creator - tag - date. Nothing is deleted.",
         "reload_btn": "Restart the app. Asks first if a download is running.",
         "fetch_btn": "Download a single post from a pasted Instagram link (post, reel or "
                      "IGTV), with the same picker and archive steps.",
@@ -2221,6 +2491,7 @@ class App:
         self.check_btn.configure(state=login_only)
         self.retry_archive_btn.configure(state=login_only)
         self.review_skipped_btn.configure(state=state)
+        self.reprocess_btn.configure(state="normal" if folder_ok and PIL_AVAILABLE else "disabled")
 
     # ---------- thread-safe UI helpers ----------
 
@@ -2563,6 +2834,14 @@ class App:
         if not self._preflight(require_folder=True):
             return
         self._run_in_thread(self._test_archive_worker)
+
+    def on_reprocess(self) -> None:
+        """Open the offline re-tag window on the download folder. No login needed."""
+        folder = Path(self.folder_var.get())
+        if not self.folder_var.get() or not folder.is_dir():
+            messagebox.showinfo("Re-process", "Pick an existing download folder first.", parent=self.root)
+            return
+        ReprocessDialog(self.root, folder, self._tag_names(), self.log)
 
     def on_review_recent(self) -> None:
         RecentDownloadsDialog(self.root, self.history[-10:]).run()

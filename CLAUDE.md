@@ -47,6 +47,7 @@ Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carous
 - **`ThumbnailPrefetcher`** — background thread that fetches sidecar thumbnails up to `max_ahead=3` posts in advance so the picker opens instantly. `enqueue` / `get_or_fetch` (blocking) / `evict` / `cancel`.
 - **`BackgroundDownloader`** — single worker thread with a bounded queue (`maxsize=3`) that runs the download + archive for a post while the picker moves on to the next one. A full queue blocks the picker on purpose (back-pressure).
 - **`Tooltip`** — themed hover tip (450ms delay). Every main-window button gets one from `App.BUTTON_TIPS` via `_add_tooltips`; add a line there when you add a button.
+- **`ReprocessDialog`** — offline tagging of files already in the download folder (the **Re-process** button in the Download folder card; works logged out). `scan_library` reads `<folder>/<creator>/` (loose root files are skipped), parses names with `parse_library_name`, shows untagged files by default (checkbox: all), 8 per page with creators interleaved round-robin. Same chips as the picker; a click renames the file at once via `retag_file` (collision-safe `-N`, never overwrites or deletes). Keys: ←/→ page, 1–8 pick a photo (hover also picks), Q W E R tag it, Esc closes; clicking a thumbnail opens the file. Nothing is written to `downloaded.json` (file names don't carry the shortcode).
 - **`RecentDownloadsDialog`** — read-only list of the last 10 history entries with archive-status badges.
 
 ## Workflows (see `workflows.html` for diagrams)
@@ -62,7 +63,8 @@ Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carous
 9. **Check counts** — `_check_counts_worker` (the **Recheck** link). Iterates all saved posts (100 per page, shortcodes only) and reports `N new of T total`. It must walk the whole feed: never-downloaded older saves sit behind already-downloaded ones, so stopping at the first known post undercounts; the primary button label then reads "Download N new saved posts".
 10. **Retry archive failures** — `_retry_archive_worker`. Re-runs the archive move for history entries with `archived=false` (outcome `downloaded` or `marked_archived`), backing off on rate limits and saving after each one.
 11. **Review skipped** — `_download_saved_worker("review_skipped")`. Re-opens the picker for posts whose latest outcome is `skipped`.
-12. **Reload app** — `on_relaunch`. Restarts the process (asks first if a download is running).
+12. **Re-process downloads** — `on_reprocess` → `ReprocessDialog`. Offline, no Instagram requests; only renames files.
+13. **Reload app** — `on_relaunch`. Restarts the process (asks first if a download is running).
 
 ## File-naming convention
 
@@ -70,7 +72,7 @@ Downloads end up as `<username>/<username> - YYYY-MM-DD.ext`, or `<username>/<us
 
 ## Main window layout
 
-A slim header strip sits above the cards: app name on the left, a flat **Reload app** utility button on the right. Cards, top to bottom: Account (avatar, dropdown, status, Log in / Remove), Download folder, Saved posts (Only new / All saved toggle, Recheck, primary Download button, secondary toolbar), Single post URL, Progress / Log. Card helpers are `_make_card` / `_card_body`; toolbar buttons come from `_toolbar_button`.
+A slim header strip sits above the cards: app name on the left, a flat **Reload app** utility button on the right. Cards, top to bottom: Account (avatar, dropdown, status, Log in / Remove), Download folder (Change, Re-process), Saved posts (Only new / All saved toggle, Recheck, primary Download button, secondary toolbar), Single post URL, Progress / Log. Card helpers are `_make_card` / `_card_body`; toolbar buttons come from `_toolbar_button`.
 
 The log is collapsible: click the **Log** header row (`_toggle_log`). Collapsed state persists in `config.json` as `log_collapsed`. Each line is prefixed with an `HH:MM:SS` timestamp captured when `log()` is called, not when the queue drains.
 
