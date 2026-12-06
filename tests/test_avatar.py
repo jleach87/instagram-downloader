@@ -94,7 +94,7 @@ def app(app_module, monkeypatch):
     a.draws = []
     a._draw_avatar = lambda canvas, user: a.draws.append(user)
     a.blocks = []
-    a._note_instagram_block = a.blocks.append
+    a._note_instagram_block = lambda e, **kw: a.blocks.append((e, kw))
 
     started = []
 
@@ -156,7 +156,18 @@ def test_refresh_avatar_block_records_backoff(app, app_module, monkeypatch):
     monkeypatch.setattr(app_module.archive_api, "fetch_profile_pic", blocked)
     app._refresh_avatar(USER)
     assert len(app.blocks) == 1
+    assert app.blocks[0][1] == {"username": USER, "quiet": True}  # no dialog for a cosmetic request
     assert not app._avatar_path(USER).exists()
+
+
+def test_refresh_avatar_failure_not_retried_for_a_day(app, app_module, monkeypatch):
+    calls = []
+    monkeypatch.setattr(app_module.archive_api, "fetch_profile_pic",
+                        lambda s, u: calls.append(u) or b"not an image")
+    app._refresh_avatar(USER)
+    app._refresh_avatar(USER)
+    assert calls == [USER]
+    assert app.cfg["accounts"][USER]["avatar_failed_at"] > 0
 
 
 def test_refresh_avatar_other_error_keeps_letter(app, app_module, monkeypatch):

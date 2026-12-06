@@ -104,6 +104,10 @@ def clean_preview_dir(now: float | None = None) -> None:
 BLOCK_COOLDOWN_SECS = 60 * 60
 # Profile pictures are cached in avatars/<user>.jpg and refetched at most this often.
 AVATAR_MAX_AGE_SECS = 7 * 24 * 60 * 60
+# After a failed profile-picture fetch, don't try again for this long.
+AVATAR_RETRY_SECS = 24 * 60 * 60
+# Minimum gap between archive moves in Retry archive failures.
+RETRY_ARCHIVE_GAP_SECS = 3.0
 # Saved posts per page for Recheck. Instagram's own default is ~21.
 RECHECK_PAGE_SIZE = 100
 
@@ -2621,16 +2625,26 @@ class App:
         except (TypeError, ValueError):
             return 0.0
 
-    def _note_instagram_block(self, err: BaseException) -> None:
-        """Record a back-off for the current account, explain it, and tell the user.
-        Called from worker threads; UI work goes through _ui."""
-        user = self.logged_in_user or ""
+    def _note_instagram_block(self, err: BaseException, username: str | None = None,
+                              quiet: bool = False) -> None:
+        """Record a back-off for an account (default: the current one), explain
+        it in the log, and unless `quiet`, show the warning dialog.
+        Called from worker threads; UI work goes through _ui. Pass `username`
+        from background work that may finish after an account switch, so the
+        back-off lands on the account that actually made the request."""
+        user = username or self.logged_in_user or ""
         until = time.time() + BLOCK_COOLDOWN_SECS
         if user:
             self.cfg.setdefault("accounts", {}).setdefault(user, {})["blocked_until"] = until
             save_json(CONFIG_PATH, self.cfg)
         resume_at = datetime.fromtimestamp(until).strftime("%H:%M")
-        self.log(f"Instagram pushed back: {err}")
+        self.log(f"Instagram pushed back on @{user}: {err}")
+        if quiet:
+            self.log(
+                f"Nothing else was sent. The app will ask before contacting Instagram for @{user} "
+                f"again until {resume_at}."
+            )
+            return
         self.log(
             f"Stopped this run so we don't keep hammering Instagram. Wait until at least {resume_at} "
             "before trying again. If it keeps happening, open the Instagram app on your phone, "
@@ -2719,6 +2733,9 @@ class App:
             fresh = False
         if fresh or self._blocked_until(username) > time.time():
             return
+        acct = self.cfg.get("accounts", {}).get(username, {}) or {}
+        if time.time() - float(acct.get("avatar_failed_at") or 0) < AVATAR_RETRY_SECS:
+            return  # it failed recently; don't spend a request on it at every switch
         session = self._session()
 
         def work() -> None:
@@ -2730,8 +2747,14 @@ class App:
                 tmp.write_bytes(data)
                 tmp.replace(path)
             except Exception as e:
+                self.cfg.setdefault("accounts", {}).setdefault(username, {})["avatar_failed_at"] = time.time()
+                save_json(CONFIG_PATH, self.cfg)
                 if archive_api.is_block_error(e):
-                    self._note_instagram_block(e)
+                    # The profile picture is cosmetic: record the back-off for this
+                    # account (so the next real action asks first) but don't pop
+                    # a dialog just for switching accounts.
+                    self.log("(Profile picture request was refused, keeping the letter avatar.)")
+                    self._note_instagram_block(e, username=username, quiet=True)
                 else:
                     self.log(f"(Couldn't fetch the profile picture, keeping the letter avatar: {e})")
                 return
@@ -3893,18 +3916,27 @@ class App:
             self._progress_set(n - 1, len(targets), shortcode)
             # Fresh attempt per post — don't let one failure disable the rest.
             self._archive_disabled_reason = None
+            if n > 1:
+                time.sleep(RETRY_ARCHIVE_GAP_SECS)
             try:
-                post = Post.from_shortcode(self.loader.context, shortcode)
+                # The media id is derived from the shortcode, so no lookup request
+                # is needed (Post.from_shortcode cost one Instagram query per entry).
+                media_id = Post.shortcode_to_mediaid(shortcode)
             except Exception as e:
-                self.log(f"  {shortcode}: could not load post ({e}); skipping")
+                self.log(f"  {shortcode}: not a valid shortcode ({e}); skipping")
                 still_failed += 1
                 continue
             try:
-                ok = self._move_to_archived(post.mediaid)
+                ok = self._move_to_archived(media_id)
             except Exception as e:
                 self.log(f"  {shortcode}: archive raised ({e})")
                 ok = False
             reason = self._archive_disabled_reason or ""
+            if reason and archive_api.is_block_error(reason) and archive_api.RATE_LIMIT_MARKER not in reason:
+                # feedback/checkpoint/challenge_required: stop, don't push through.
+                still_failed += len(targets) - n + 1
+                self._progress_done(succeeded, still_failed, max(len(targets), 1))
+                raise archive_api.InstagramBlockedError(f"archive move for {shortcode}: {reason}")
             hit_rate_limit = archive_api.RATE_LIMIT_MARKER in reason
             if hit_rate_limit:
                 consecutive_rate_limit += 1
