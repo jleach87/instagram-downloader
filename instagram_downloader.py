@@ -55,6 +55,9 @@ from instaloader.exceptions import (
 SCRIPT_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = SCRIPT_DIR / "config.json"
 DOWNLOADED_PATH = SCRIPT_DIR / "downloaded.json"
+ICON_ICO = SCRIPT_DIR / "assets" / "app.ico"   # multi-size Windows icon (16-256 px)
+ICON_PNG = SCRIPT_DIR / "assets" / "app.png"   # 256 px, for non-Windows Tk
+APP_USER_MODEL_ID = "jleach87.InstagramDownloader"
 MEDIA_EXTS = {".jpg", ".jpeg", ".png", ".mp4"}
 SHORTCODE_RE = re.compile(r"instagram\.com/(?:p|reel|tv)/([A-Za-z0-9_-]+)")
 ARCHIVED_COLLECTION_NAME = "Archived"
@@ -3138,8 +3141,34 @@ class App:
         self.log("Done.")
 
 
+def set_app_icon(root: tk.Tk) -> None:
+    """Give the app its own icon in the title bar, Alt+Tab and the taskbar,
+    for the main window and every dialog. Missing files are ignored."""
+    if sys.platform == "win32":
+        # Without its own AppUserModelID, Windows groups the window under
+        # pythonw.exe and shows the Python icon on the taskbar.
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+        except Exception:
+            pass
+        if ICON_ICO.exists():
+            try:
+                root.iconbitmap(default=str(ICON_ICO))  # default= covers every Toplevel
+                return
+            except tk.TclError:
+                pass
+    if ICON_PNG.exists():
+        try:
+            root._app_icon = tk.PhotoImage(file=str(ICON_PNG))  # keep a reference
+            root.iconphoto(True, root._app_icon)
+        except tk.TclError:
+            pass
+
+
 def main() -> None:
     root = tk.Tk()
+    set_app_icon(root)
     App(root)
     root.mainloop()
 

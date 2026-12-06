@@ -228,3 +228,22 @@ def test_rename_unknown_owner(app_module, tmp_path):
     temp = _make_temp(tmp_path, ["a.jpg"])
     app_module.rename_and_cleanup(temp, date(2024, 5, 1), out, lambda m: None, owner="")
     assert (out / "_unknown creator" / "_unknown creator - 2024-05-01.jpg").exists()
+
+
+def test_app_icon_files_exist_and_ico_has_all_sizes(app_module):
+    from pathlib import Path
+    root = Path(app_module.__file__).resolve().parent
+    assert (root / "assets" / "app.png").exists()
+    PIL = __import__("pytest").importorskip("PIL.Image")
+    sizes = PIL.open(root / "assets" / "app.ico").info["sizes"]
+    assert {(16, 16), (32, 32), (48, 48), (256, 256)} <= set(sizes)
+
+
+def test_set_app_icon_ignores_missing_files(app_module, tmp_path, monkeypatch):
+    monkeypatch.setattr(app_module, "ICON_ICO", tmp_path / "none.ico")
+    monkeypatch.setattr(app_module, "ICON_PNG", tmp_path / "none.png")
+    calls = []
+    fake_root = type("R", (), {"iconbitmap": lambda *a, **k: calls.append(a),
+                               "iconphoto": lambda *a, **k: calls.append(a)})()
+    app_module.set_app_icon(fake_root)
+    assert calls == []

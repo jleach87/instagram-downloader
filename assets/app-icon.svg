@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- App icon: a saved-post bookmark dropping into an archive box. Source for app.ico / app.png. -->
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3d8bff"/><stop offset="1" stop-color="#e040c8"/>
+    </linearGradient>
+    <linearGradient id="g2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5a9bff"/><stop offset="1" stop-color="#c63ad6"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#1f2129" stroke="#3a3e4f" stroke-width="6"/>
+  <path d="M100 30H156V100L128 82 100 100Z" fill="#fff"/>
+  <rect x="40" y="112" width="176" height="32" rx="10" fill="url(#g2)"/>
+  <rect x="52" y="140" width="152" height="76" rx="14" fill="url(#g)"/>
+  <rect x="100" y="162" width="56" height="14" rx="7" fill="#1f2129"/>
+</svg>
