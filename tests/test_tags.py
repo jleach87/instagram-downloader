@@ -22,7 +22,7 @@ def test_rename_puts_tags_in_name_and_keeps_untagged_plain(app_module, tmp_path)
                                   owner="nick", tags_for=tags)
     names = sorted(p.name for p in (tmp_path / "nick").iterdir())
     assert names == ["nick - 2026-12-01.jpg", "nick - legs - 2026-12-01.jpg",
-                     "nick - shirtless, bulge - 2026-12-01.jpg"]
+                     "nick - shirtless bulge - 2026-12-01.jpg"]
 
 
 def test_same_tag_same_day_gets_collision_suffix(app_module, tmp_path):
@@ -36,7 +36,7 @@ def test_same_tag_same_day_gets_collision_suffix(app_module, tmp_path):
 
 
 def test_tag_label_strips_windows_bad_characters(app_module):
-    assert app_module.tag_label(["a/b", "ok?", ""]) == "a_b, ok_"
+    assert app_module.tag_label(["a/b", "ok?", ""]) == "a_b ok_"
 
 
 def test_single_photo_post_becomes_one_node(app_module):
