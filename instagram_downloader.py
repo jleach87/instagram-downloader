@@ -26,6 +26,7 @@ from collections import deque
 from datetime import date, datetime
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 import sv_ttk
@@ -58,6 +59,10 @@ DOWNLOADED_PATH = SCRIPT_DIR / "downloaded.json"
 ICON_ICO = SCRIPT_DIR / "assets" / "app.ico"   # multi-size Windows icon (16-256 px)
 ICON_PNG = SCRIPT_DIR / "assets" / "app.png"   # 256 px, for non-Windows Tk
 APP_USER_MODEL_ID = "jleach87.InstagramDownloader"
+# Picker tags: shown as chips under each item, added to the file name as
+# "creator - tag - date". Editable as "tags" in config.json.
+DEFAULT_TAGS = ["shirtless", "legs", "boring", "bulge"]
+VIEWER_TAG_KEYS = "qwertyui"  # full-size viewer: Q W E R ... toggle tags 1, 2, 3, 4 ...
 MEDIA_EXTS = {".jpg", ".jpeg", ".png", ".mp4"}
 SHORTCODE_RE = re.compile(r"instagram\.com/(?:p|reel|tv)/([A-Za-z0-9_-]+)")
 ARCHIVED_COLLECTION_NAME = "Archived"
@@ -333,12 +338,40 @@ def creator_folder_name(username: str | None) -> str:
     return name
 
 
-def rename_and_cleanup(temp_dir: Path, post_date: date, out_dir: Path, log, owner: str | None = None) -> int:
+def safe_tag(tag: str) -> str:
+    """A tag as it can appear in a Windows file name."""
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(tag)).strip().rstrip(".")
+
+
+def tag_label(tags) -> str:
+    """'legs, bulge' for the file name, or '' for no tags."""
+    return ", ".join(t for t in (safe_tag(t) for t in tags or []) if t)
+
+
+_ITEM_SUFFIX_RE = re.compile(r"_(\d{2,})$")
+
+
+def post_media_nodes(post) -> list:
+    """The media items of a post as sidecar-style nodes (display_url,
+    is_video, video_url), so single-photo/video posts go through the same
+    picker and download path as carousels."""
+    if getattr(post, "typename", "") == "GraphSidecar":
+        return list(post.get_sidecar_nodes())
+    is_video = bool(getattr(post, "is_video", False))
+    return [SimpleNamespace(display_url=post.url, is_video=is_video,
+                            video_url=getattr(post, "video_url", None) if is_video else None)]
+
+
+def rename_and_cleanup(temp_dir: Path, post_date: date, out_dir: Path, log, owner: str | None = None,
+                       tags_for: dict | None = None) -> int:
     """Move a post's media out of its temp dir and give it its final name.
 
     With `owner` (the creator's username), files go to
     `out_dir/<owner>/<owner> - YYYY-MM-DD.ext`. Without it, the old flat
     `out_dir/YYYY-MM-DD.ext`. Same-day collisions get -2, -3, ...
+    `tags_for` maps a 0-based item index (download_selected_assets ends each
+    temp file name with the 1-based `_NN`) to its tags; tagged items become
+    `<owner> - <tags> - YYYY-MM-DD.ext`.
     """
     if not temp_dir.exists():
         log(f"  (no folder {temp_dir.name} to process)")
@@ -359,7 +392,12 @@ def rename_and_cleanup(temp_dir: Path, post_date: date, out_dir: Path, log, owne
         dest_dir.mkdir(parents=True, exist_ok=True)
     moved = 0
     for media_file in media:
-        target = next_available_name(dest_dir, stem, media_file.suffix.lower())
+        item_stem = stem
+        m = _ITEM_SUFFIX_RE.search(media_file.stem)
+        label = tag_label((tags_for or {}).get(int(m.group(1)) - 1)) if m else ""
+        if label:
+            item_stem = f"{creator} - {label} - {date_str}" if owner is not None else f"{label} - {date_str}"
+        target = next_available_name(dest_dir, item_stem, media_file.suffix.lower())
         shutil.move(str(media_file), str(target))
         log(f"  -> {shown_prefix}{target.name}")
         moved += 1
@@ -377,7 +415,7 @@ def download_selected_assets(loader: Instaloader, post: Post, selected_indices, 
     temp_dir = out_dir / post.shortcode
     temp_dir.mkdir(parents=True, exist_ok=True)
     date_prefix = post.date_utc.strftime("%Y-%m-%d_%H-%M-%S")
-    nodes = list(post.get_sidecar_nodes())
+    nodes = post_media_nodes(post)
     for idx in selected_indices:
         node = nodes[idx]
         url = node.video_url if node.is_video and node.video_url else node.display_url
@@ -552,6 +590,22 @@ class MediaViewer:
         tk.Label(bottom, textvariable=self.hint_var, bg=self.BG, fg="#777777",
                  font=("Segoe UI", 9)).pack(side="left")
 
+        # Tag bar: same tags as the picker chips; Q W E R ... toggle them.
+        self.tag_chips: dict[str, tk.Label] = {}
+        if picker.tag_names:
+            tag_bar = tk.Frame(top, bg=self.BG)
+            tag_bar.pack(side="bottom", pady=(8, 0))
+            for t_i, tag in enumerate(picker.tag_names):
+                key = VIEWER_TAG_KEYS[t_i].upper() if t_i < len(VIEWER_TAG_KEYS) else ""
+                chip = tk.Label(tag_bar, text=f"{key}  {tag}" if key else tag, cursor="hand2",
+                                font=("Segoe UI", 10), padx=12, pady=4, bd=0)
+                chip.pack(side="left", padx=4)
+                chip.bind("<Button-1>", lambda _e, t=tag: self.toggle_tag(t))
+                self.tag_chips[tag] = chip
+                if key:
+                    for k in (key.lower(), key):
+                        top.bind(f"<KeyPress-{k}>", lambda _e, t=tag: self.toggle_tag(t))
+
         self.canvas = tk.Canvas(top, bg=self.BG, bd=0, highlightthickness=0)
         self.canvas.pack(side="top", fill="both", expand=True)
 
@@ -606,7 +660,11 @@ class MediaViewer:
         c.configure(cursor="hand2" if enabled else "")
 
     def refresh_selection(self) -> None:
-        """Re-draw the select toggle and counts (also called by the picker)."""
+        """Re-draw the select toggle, tag chips and counts (also called by the picker)."""
+        on = self.picker.item_tags.get(self.idx, set())
+        for tag, chip in self.tag_chips.items():
+            bg, fg = CarouselPickerDialog.CHIP_ON if tag in on else ("#262626", "#cfcfcf")
+            chip.configure(bg=bg, fg=fg)
         sel = self.idx in self.picker.selected
         badge = self.picker._badge(26, sel)
         bg = Image.new("RGBA", badge.size, (0, 0, 0, 255))
@@ -632,7 +690,7 @@ class MediaViewer:
         self._set_arrow_enabled(self.prev_btn, self.idx > 0)
         self._set_arrow_enabled(self.next_btn, self.idx < self.n - 1)
         self.hint_var.set(
-            "← → to move  ·  Space to select  ·  Esc to close"
+            "← → to move  ·  Space to select" + self._tag_key_hint() + "  ·  Esc to close"
             + ("" if is_video else "  ·  scroll to zoom, drag to pan")
         )
         self.refresh_selection()
@@ -647,6 +705,9 @@ class MediaViewer:
 
     def toggle_select(self) -> None:
         self.picker._toggle(self.idx)  # updates grid, Download button and us
+
+    def toggle_tag(self, tag: str) -> None:
+        self.picker._toggle_tag(self.idx, tag)  # updates grid chips and us
 
     def close(self) -> None:
         self._stop_player()
@@ -758,7 +819,12 @@ class MediaViewer:
         return (w, h) if w else (640, 640)
 
     def show_hint_for_video(self) -> None:
-        self.hint_var.set("← → to move  ·  Space to select  ·  Esc to close  ·  P to pause")
+        self.hint_var.set("← → to move  ·  Space to select" + self._tag_key_hint()
+                          + "  ·  Esc to close  ·  P to pause")
+
+    def _tag_key_hint(self) -> str:
+        n = min(len(self.picker.tag_names), len(VIEWER_TAG_KEYS))
+        return f"  ·  {' '.join(VIEWER_TAG_KEYS[:n].upper())} to tag" if n else ""
         self.top.bind("<p>", lambda _e: self.player and self.player.toggle_pause())
 
     def _on_video_end(self) -> None:
@@ -787,16 +853,25 @@ class CarouselPickerDialog:
     CHECK_BLUE = (10, 132, 255)
     BORDER_THICKNESS = 0
 
-    SHORTCUT_HINT = "Click or 1–9 to select · D download · S skip · A mark archived"
+    SHORTCUT_HINT = "Click or 1–9 to select · tags select too · D download · S skip · A mark archived"
 
     CELL_PADX = 6
     CELL_PADY = 6
     BADGE_H = 34  # rough height of the number label / Play button under each thumb
+    CHIPS_PER_ROW = 2
+    CHIP_ROW_H = 24  # one row of tag chips under a thumb
+    CHIP_ON = ("#0a84ff", "#ffffff")
+    CHIP_OFF = ("#2e2e2e", "#cfcfcf")
 
     def __init__(self, parent: tk.Tk, post: Post, pil_images: list, is_videos: list[bool],
                  video_fetcher=None, saved_geometry: dict | None = None,
-                 viewer_geometry: dict | None = None):
+                 viewer_geometry: dict | None = None, tags: list[str] | None = None):
         self.parent = parent
+        # Tag chips under each item. item_tags[idx] is the set of tags on it;
+        # tags_result() gives them per selected item, in tag-list order.
+        self.tag_names: list[str] = list(DEFAULT_TAGS if tags is None else tags)
+        self.item_tags: dict[int, set[str]] = {}
+        self.chip_labels: dict[int, dict[str, tk.Label]] = {}
         # Where the user last left this window / the full-size viewer
         # ({"geometry": "WxH+X+Y", "zoomed": bool}). Updated on close so the
         # App can store them in config.json for the next picker.
@@ -895,6 +970,17 @@ class CarouselPickerDialog:
                                  command=lambda idx=i: self._toggle_play(idx))
                 btn.pack(side="left", padx=(10, 0))
                 self.play_buttons[i] = btn
+            if self.tag_names:
+                chips = tk.Frame(cell, bg=self.BG)
+                chips.pack(pady=(4, 0))
+                self.chip_labels[i] = {}
+                for t_i, tag in enumerate(self.tag_names):
+                    chip = tk.Label(chips, text=tag, font=("Segoe UI", 9), padx=8, pady=1,
+                                    cursor="hand2", bd=0)
+                    chip.grid(row=t_i // self.CHIPS_PER_ROW, column=t_i % self.CHIPS_PER_ROW, padx=2, pady=2)
+                    chip.bind("<Button-1>", lambda _e, idx=i, t=tag: self._toggle_tag(idx, t))
+                    self.chip_labels[i][tag] = chip
+                self._render_chips(i)
             lbl.bind("<Button-1>", lambda _e, idx=i: self._toggle(idx))
             self._make_eye_button(lbl, i)
             self.frames.append(cell)
@@ -1004,7 +1090,9 @@ class CarouselPickerDialog:
             return
         # Space taken per cell by chrome (border + padding + badge label).
         cell_chrome_w = 2 * self.CELL_PADX + 2 * self.BORDER_THICKNESS
-        cell_chrome_h = 2 * self.CELL_PADY + 2 * self.BORDER_THICKNESS + self.BADGE_H
+        chip_rows = math.ceil(len(self.tag_names) / self.CHIPS_PER_ROW)
+        cell_chrome_h = (2 * self.CELL_PADY + 2 * self.BORDER_THICKNESS + self.BADGE_H
+                         + chip_rows * self.CHIP_ROW_H + (6 if chip_rows else 0))
         avail_w = max(1, (cw // self.cols) - cell_chrome_w)
         avail_h = max(1, (ch // self.rows) - cell_chrome_h)
         key = (avail_w, avail_h)
@@ -1251,6 +1339,35 @@ class CarouselPickerDialog:
             return
         self._close(("unsave", None))
 
+    def _toggle_tag(self, idx: int, tag: str) -> None:
+        """Click on a tag chip: toggle the tag; adding one also selects the
+        item. Removing the last tag leaves the selection alone."""
+        tags = self.item_tags.setdefault(idx, set())
+        if tag in tags:
+            tags.discard(tag)
+        else:
+            tags.add(tag)
+            if idx not in self.selected:
+                self._toggle(idx)  # also refreshes the viewer
+        self._render_chips(idx)
+        if self._viewer is not None:
+            self._viewer.refresh_selection()
+
+    def _render_chips(self, idx: int) -> None:
+        on = self.item_tags.get(idx, set())
+        for tag, chip in self.chip_labels.get(idx, {}).items():
+            bg, fg = self.CHIP_ON if tag in on else self.CHIP_OFF
+            chip.configure(bg=bg, fg=fg)
+
+    def tags_for(self, idx: int) -> list[str]:
+        """Tags on one item, in tag-list order."""
+        on = self.item_tags.get(idx, set())
+        return [t for t in self.tag_names if t in on]
+
+    def tags_result(self) -> dict[int, list[str]]:
+        """{item index: [tags]} for selected items that have any tags."""
+        return {i: self.tags_for(i) for i in sorted(self.selected) if self.tags_for(i)}
+
     def _on_mark_archived(self) -> None:
         self._close(("mark_archived", None))
 
@@ -1410,7 +1527,7 @@ class ThumbnailPrefetcher:
                     return
                 post = self._queue.pop(0)
             try:
-                nodes = list(post.get_sidecar_nodes())
+                nodes = post_media_nodes(post)
                 images = []
                 for node in nodes:
                     raw = self.loader.context.get_raw(node.display_url).content
@@ -1575,6 +1692,10 @@ class App:
             if p.stem and p.stem not in self.cfg.setdefault("accounts", {}):
                 self.cfg["accounts"][p.stem] = {"archived_collection_id": ""}
                 disk_discovered = True
+        if "tags" not in self.cfg:
+            # Write the default tag list out so it can be edited in config.json.
+            self.cfg["tags"] = list(DEFAULT_TAGS)
+            migrated = True
         if migrated or disk_discovered:
             save_json(CONFIG_PATH, self.cfg)
 
@@ -2573,7 +2694,7 @@ class App:
         path = PREVIEW_DIR / f"{post.shortcode}_{idx + 1:02d}.mp4"
         if path.exists() and path.stat().st_size > 0:
             return path
-        node = list(post.get_sidecar_nodes())[idx]
+        node = post_media_nodes(post)[idx]
         if not node.is_video or not node.video_url:
             raise RuntimeError("no video URL for this carousel item")
         data = self.loader.context.get_raw(node.video_url).content
@@ -2594,8 +2715,15 @@ class App:
         if changed:
             save_json(CONFIG_PATH, self.cfg)
 
+    def _tag_names(self) -> list[str]:
+        tags = self.cfg.get("tags")
+        if isinstance(tags, list):
+            return [str(t) for t in tags if str(t).strip()]
+        return list(DEFAULT_TAGS)
+
     def _show_picker(self, post: Post, pil_images: list, is_videos: list[bool]):
-        """Worker-side blocking call. Returns ('download', [indices]) | ('skip', None) | ('cancel', None)."""
+        """Worker-side blocking call. Returns (action, selected indices or None,
+        {index: [tags]}); action is download / skip / unsave / mark_archived / cancel."""
         result_holder: dict = {}
         done = threading.Event()
 
@@ -2604,22 +2732,25 @@ class App:
                 dlg = CarouselPickerDialog(self.root, post, pil_images, is_videos,
                                            video_fetcher=lambda i: self._fetch_preview_video(post, i),
                                            saved_geometry=self.cfg.get("picker_geometry"),
-                                           viewer_geometry=self.cfg.get("viewer_geometry"))
-                result_holder["value"] = dlg.run()
+                                           viewer_geometry=self.cfg.get("viewer_geometry"),
+                                           tags=self._tag_names())
+                action, selected = dlg.run()
+                result_holder["value"] = (action, selected, dlg.tags_result() if action == "download" else {})
                 self._remember_picker_geometry(dlg)
             except Exception as e:
-                result_holder["value"] = ("skip", None)
+                result_holder["value"] = ("skip", None, {})
                 self.log(f"  picker error ({e}); skipping post")
             finally:
                 done.set()
 
         self._ui(open_dialog)
         done.wait()
-        return result_holder.get("value", ("skip", None))
+        return result_holder.get("value", ("skip", None, {}))
 
     # ---------- download workers ----------
 
-    def _record_history(self, shortcode: str, outcome: str, archived: bool, owner: str | None = None) -> None:
+    def _record_history(self, shortcode: str, outcome: str, archived: bool, owner: str | None = None,
+                        tags: dict[int, list[str]] | None = None) -> None:
         """Append a history entry and persist the full downloaded.json (shortcodes + history).
         `owner` (the creator's username) is stored for downloads so files can be traced back."""
         with self._history_lock:
@@ -2633,6 +2764,9 @@ class App:
             }
             if owner is not None:
                 entry["owner"] = owner
+            if tags:
+                # {"<item number, 1-based>": [tags]} for tagged items
+                entry["tags"] = {str(i + 1): list(t) for i, t in sorted(tags.items()) if t}
             self.history.append(entry)
             save_json(DOWNLOADED_PATH, {
                 "shortcodes": sorted(self.downloaded),
@@ -2680,14 +2814,17 @@ class App:
             self.log(f"(archive disabled for rest of run: {self._archive_disabled_reason})")
         return False
 
-    def _download_one_subset(self, post: Post, indices: list[int], out_dir: Path) -> None:
+    def _download_one_subset(self, post: Post, indices: list[int], out_dir: Path,
+                             tags: dict[int, list[str]] | None = None) -> None:
         assert self.loader is not None
-        self.log(f"Downloading {post.shortcode} ({post.date_utc.date().isoformat()}) — {len(indices)} of {post.mediacount} assets...")
+        total = len(post_media_nodes(post))
+        self.log(f"Downloading {post.shortcode} ({post.date_utc.date().isoformat()}) — {len(indices)} of {total} assets...")
         download_selected_assets(self.loader, post, indices, out_dir)
         owner = self._post_owner(post)
-        rename_and_cleanup(out_dir / post.shortcode, post.date_utc.date(), out_dir, self.log, owner=owner)
+        rename_and_cleanup(out_dir / post.shortcode, post.date_utc.date(), out_dir, self.log,
+                           owner=owner, tags_for=tags)
         archived = self._try_archive(post)
-        self._record_history(post.shortcode, "downloaded", archived, owner=owner)
+        self._record_history(post.shortcode, "downloaded", archived, owner=owner, tags=tags)
 
     def _post_owner(self, post: Post) -> str:
         """The creator's username, or a placeholder if Instagram didn't give one."""
@@ -2705,8 +2842,9 @@ class App:
     ) -> str:
         """Download a post, going through the carousel picker if it's a multi-asset post.
         Returns one of 'downloaded' | 'skipped' | 'unsaved' | 'marked_archived' | 'cancelled'."""
-        is_carousel = getattr(post, "typename", "") == "GraphSidecar" and post.mediacount >= 2
-        if is_carousel and PIL_AVAILABLE:
+        # Every post goes through the picker (single photos too, so they can be
+        # tagged or marked archived), as long as Pillow is there to show it.
+        if PIL_AVAILABLE:
             try:
                 if prefetcher is not None:
                     prefetcher.enqueue(post)  # idempotent if already queued
@@ -2716,7 +2854,7 @@ class App:
                         raise RuntimeError("prefetcher cancelled")
                     pil_images, is_videos = cached
                 else:
-                    nodes = list(post.get_sidecar_nodes())
+                    nodes = post_media_nodes(post)
                     self._progress_indeterminate(f"Loading thumbnails for {post.shortcode}...")
                     pil_images = self._fetch_thumbnails(nodes)
                     is_videos = [n.is_video for n in nodes]
@@ -2728,7 +2866,7 @@ class App:
                     self._download_one(post, out_dir)
                 return "downloaded"
 
-            action, selected = self._show_picker(post, pil_images, is_videos)
+            action, selected, tags = self._show_picker(post, pil_images, is_videos)
             if action == "cancel":
                 return "cancelled"
             if action == "unsave":
@@ -2748,13 +2886,13 @@ class App:
                 return "skipped"
             if bg_downloader is not None:
                 bg_downloader.enqueue(
-                    lambda p=post, s=selected: self._download_one_subset(p, s, out_dir)
+                    lambda p=post, s=selected, t=tags: self._download_one_subset(p, s, out_dir, t)
                 )
             else:
-                self._download_one_subset(post, selected, out_dir)
+                self._download_one_subset(post, selected, out_dir, tags)
             return "downloaded"
 
-        # Single-asset, or Pillow missing — full download
+        # Pillow missing: no picker, download everything
         if bg_downloader is not None:
             bg_downloader.enqueue(lambda p=post: self._download_one(p, out_dir))
         else:
@@ -2989,7 +3127,7 @@ class App:
             if prefetcher is not None:
                 prefetcher.cancel()
             return
-        if prefetcher is not None and getattr(first, "typename", "") == "GraphSidecar" and first.mediacount >= 2:
+        if prefetcher is not None:
             prefetcher.enqueue(first)
         with state_cv:
             lookahead.append(first)
@@ -3020,7 +3158,7 @@ class App:
                         exhausted = True
                         state_cv.notify_all()
                     return
-                if prefetcher is not None and getattr(p, "typename", "") == "GraphSidecar" and p.mediacount >= 2:
+                if prefetcher is not None:
                     prefetcher.enqueue(p)
                 with state_cv:
                     lookahead.append(p)
