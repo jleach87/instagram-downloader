@@ -21,8 +21,8 @@ def test_rename_puts_tags_in_name_and_keeps_untagged_plain(app_module, tmp_path)
     app_module.rename_and_cleanup(temp, date(2026, 12, 1), tmp_path, lambda *_: None,
                                   owner="nick", tags_for=tags)
     names = sorted(p.name for p in (tmp_path / "nick").iterdir())
-    assert names == ["nick - 2026-12-01.jpg", "nick - legs - 2026-12-01.jpg",
-                     "nick - shirtless bulge - 2026-12-01.jpg"]
+    assert names == ["2026-12-01 - legs - nick.jpg", "2026-12-01 - nick.jpg",
+                     "2026-12-01 - shirtless bulge - nick.jpg"]
 
 
 def test_same_tag_same_day_gets_collision_suffix(app_module, tmp_path):
@@ -32,7 +32,7 @@ def test_same_tag_same_day_gets_collision_suffix(app_module, tmp_path):
     app_module.rename_and_cleanup(temp, date(2026, 12, 1), tmp_path, lambda *_: None,
                                   owner="nick", tags_for={0: ["legs"], 1: ["legs"]})
     names = sorted(p.name for p in (tmp_path / "nick").iterdir())
-    assert names == ["nick - legs - 2026-12-01-2.jpg", "nick - legs - 2026-12-01.jpg"]
+    assert names == ["2026-12-01 - legs - nick-2.jpg", "2026-12-01 - legs - nick.jpg"]
 
 
 def test_tag_label_strips_windows_bad_characters(app_module):
