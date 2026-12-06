@@ -175,7 +175,83 @@ def load_json(path: Path, default):
 
 
 def save_json(path: Path, data) -> None:
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    """Write JSON atomically: a temp file next to it, flushed to disk, then
+    swapped in. A crash or power cut mid-save leaves the old file intact
+    instead of a half-written one."""
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    for attempt in range(5):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            # OneDrive / antivirus can hold the file for a moment on Windows.
+            if attempt == 4:
+                raise
+            time.sleep(0.2)
+
+
+# ---------- download history (downloaded.json) safety ----------
+#
+# downloaded.json is the ONLY record of what has been handled: nothing checks
+# the download folder, so moving or deleting the files never makes a post
+# count as new again. Losing this file would, so it gets daily backups and a
+# careful loader.
+
+HISTORY_BACKUP_KEEP = 10
+
+
+def history_backup_dir(path: Path) -> Path:
+    return path.parent / "history-backups"
+
+
+def backup_history(path: Path, today: date | None = None, keep: int = HISTORY_BACKUP_KEEP) -> Path | None:
+    """Copy the history file to history-backups/<name>-YYYY-MM-DD.json, once
+    per day, keeping the newest `keep` copies. None if there's nothing yet."""
+    if not path.exists():
+        return None
+    folder = history_backup_dir(path)
+    folder.mkdir(exist_ok=True)
+    dest = folder / f"{path.stem}-{(today or date.today()).isoformat()}.json"
+    if not dest.exists():
+        shutil.copy2(path, dest)
+    for old in sorted(folder.glob(f"{path.stem}-*.json"))[:-keep]:
+        old.unlink(missing_ok=True)
+    return dest
+
+
+def load_history(path: Path) -> tuple[dict, list[str]]:
+    """Load downloaded.json without ever silently starting from empty.
+    Unreadable JSON is moved aside (never overwritten) and the newest good
+    backup is restored; a missing file is restored from backup too. Raises
+    OSError if the file exists but can't be opened (e.g. locked), so the app
+    stops rather than overwriting the history with an empty one.
+    Returns (data, notes for the log)."""
+    notes: list[str] = []
+    if path.exists():
+        text = path.read_text(encoding="utf-8")  # OSError propagates on purpose
+        try:
+            data = json.loads(text)
+            if not isinstance(data, dict):
+                raise ValueError("not a JSON object")
+            return data, notes
+        except ValueError as e:
+            aside = path.with_name(f"{path.name}.corrupt-{datetime.now():%Y%m%d-%H%M%S}")
+            path.replace(aside)
+            notes.append(f"downloaded.json was unreadable ({e}); kept it as {aside.name}.")
+    for backup in sorted(history_backup_dir(path).glob(f"{path.stem}-*.json"), reverse=True):
+        try:
+            data = json.loads(backup.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            save_json(path, data)
+            notes.append(f"Restored download history from history-backups/{backup.name}.")
+            return data, notes
+    return {"shortcodes": [], "history": []}, notes
 
 
 def migrate_cfg(cfg: dict) -> tuple[dict, bool]:
@@ -1381,7 +1457,16 @@ class App:
 
         raw_cfg = load_json(CONFIG_PATH, {"download_folder": "", "last_used_account": "", "accounts": {}})
         self.cfg, migrated = migrate_cfg(raw_cfg)
-        _dl = load_json(DOWNLOADED_PATH, {"shortcodes": [], "history": []})
+        try:
+            _dl, history_notes = load_history(DOWNLOADED_PATH)
+        except OSError as e:
+            messagebox.showerror(
+                "Download history",
+                f"Couldn't open downloaded.json ({e}).\n\nThe app will close so it doesn't "
+                "start over with an empty history. Close anything using the file "
+                "(or wait for OneDrive to finish syncing) and open the app again.",
+            )
+            raise SystemExit(1)
         self.downloaded = set(_dl.get("shortcodes", []))
         self.history: list[dict] = list(_dl.get("history", []))
         # Protects self.downloaded / self.history when written from the
@@ -1392,6 +1477,12 @@ class App:
         self.logged_in_user: str | None = None
         self.worker: threading.Thread | None = None
         self.log_queue: queue.Queue[tuple[str, str]] = queue.Queue()
+        for note in history_notes:
+            self.log(note)
+        try:
+            backup_history(DOWNLOADED_PATH)
+        except OSError as e:
+            self.log(f"(couldn't back up downloaded.json: {e})")
 
         self.archived_collection_id: str | None = None
         self._archive_disabled_reason: str | None = None
