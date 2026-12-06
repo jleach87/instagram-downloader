@@ -74,3 +74,53 @@ def test_retag_never_overwrites_and_keeps_existing_suffix(app_module, tmp_path):
     app_module.retag_file(mine, ["legs"])  # same tags again: no rename to -3
     assert mine.path == before
     assert len(list(d.iterdir())) == 2
+
+
+class _FakeWin:
+    """Just enough of a Tk window for enable_fullscreen / capture_window_geometry."""
+    def __init__(self):
+        self.full = False
+        self.binds = {}
+
+    def bind(self, seq, fn):
+        self.binds[seq] = fn
+
+    def attributes(self, name, value=None):
+        assert name == "-fullscreen"
+        if value is None:
+            return self.full
+        self.full = bool(value)
+
+    def update_idletasks(self):
+        pass
+
+    def wm_geometry(self):
+        return "1920x1080+0+0"
+
+    def state(self):
+        return "normal"
+
+
+def test_f11_toggles_full_screen_and_escape_leaves_it_first(app_module):
+    win, closed = _FakeWin(), []
+    app_module.enable_fullscreen(win, on_escape=lambda: closed.append(True))
+    win.binds["<F11>"](None)
+    assert win.full
+    win.binds["<Escape>"](None)  # first Esc only leaves full screen
+    assert not win.full and not closed
+    win.binds["<Escape>"](None)
+    assert closed == [True]
+
+
+def test_full_screen_is_remembered_as_maximised(app_module):
+    win = _FakeWin()
+    win.full = True
+    assert app_module.capture_window_geometry(win) == {"geometry": "1920x1080+0+0", "zoomed": True}
+
+
+def test_reprocess_thumbnails_grow_with_the_window(app_module):
+    cls = app_module.ReprocessDialog
+    small = cls.thumb_box_for(cls, 600, 500)
+    big = cls.thumb_box_for(cls, 1900, 980)
+    assert small == cls.THUMB  # never below the minimum
+    assert big[0] > 400 and big[1] > 300
