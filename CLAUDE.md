@@ -21,7 +21,7 @@ GitHub Actions (`.github/workflows/tests.yml`) runs the same pytest suite on Pyt
 
 The code is in a private GitHub repo. `*.session`, `config.json` and `downloaded.json` are gitignored on purpose: never commit them (the session file is a live Instagram login).
 
-Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carousel picker), `requests`, `av` (PyAV, optional: inline video playback in the picker; Python 3.10 gets av 17.x, newer av needs 3.11+).
+Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carousel picker), `requests`, `av` (PyAV, optional: inline video playback in the picker; Python 3.10 gets av 17.x, newer av needs 3.11+), `send2trash` (optional: Find duplicates can only recycle with it; there is no hard-delete fallback).
 
 ## File map
 
@@ -34,7 +34,7 @@ Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carous
 | `tests/` | pytest suite. No network, no Tk window, never touches the real `config.json`/`downloaded.json` (the `app_module` fixture redirects paths to a temp dir). GUI-module tests skip if tkinter/instaloader/sv_ttk are missing. |
 | `workflows.html` | **Visual wireframe of every workflow.** Open in a browser. |
 | `ui_mockup.html` | Before/after mockup of the card-based main window. Fully implemented; kept as the design reference. |
-| `config.json` | `download_folder` (global), `last_used_account`, `accounts: {<user>: {archived_collection_id}}`, `log_collapsed`, `tags` (picker tag list, written with the defaults on first launch), `picker_geometry` / `viewer_geometry` / `reprocess_geometry` (`{geometry: "WxH+X+Y", zoomed}`: where the carousel picker, its full-size viewer and the Re-process window were last left; full screen is stored as `zoomed`). Old flat single-account configs are migrated on launch by `migrate_cfg`. |
+| `config.json` | `download_folder` (global), `last_used_account`, `accounts: {<user>: {archived_collection_id}}`, `log_collapsed`, `tags` (picker tag list, written with the defaults on first launch), `picker_geometry` / `viewer_geometry` / `reprocess_geometry` / `duplicates_geometry` (`{geometry: "WxH+X+Y", zoomed}`: where the carousel picker, its full-size viewer and the Re-process window were last left; full screen is stored as `zoomed`). Old flat single-account configs are migrated on launch by `migrate_cfg`. |
 | `downloaded.json` | `shortcodes` (dedupe set) + `history` (list of `{shortcode, downloaded_at, outcome, archived, account}`). Dedupe is across **all** accounts. `outcome` is `downloaded`, `skipped`, `unsaved` or `marked_archived`. |
 | `avatars/<username>.jpg` | Cached Instagram profile picture of each account (gitignored). Fetched once after login by `_refresh_avatar` (one `web_profile_info` request), refreshed when over 7 days old, skipped during a back-off. Shown as a circle only for the signed-in account; otherwise the letter avatar. Needs Pillow. |
 | `<username>.session` | instaloader's pickled cookie jar, one per account; auto-loaded on next login. Any `*.session` on disk shows up in the account dropdown. |
@@ -48,6 +48,7 @@ Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carous
 - **`BackgroundDownloader`** — single worker thread with a bounded queue (`maxsize=3`) that runs the download + archive for a post while the picker moves on to the next one. A full queue blocks the picker on purpose (back-pressure).
 - **`Tooltip`** — themed hover tip (450ms delay). Every main-window button gets one from `App.BUTTON_TIPS` via `_add_tooltips`; add a line there when you add a button.
 - **`ReprocessDialog`** — offline tagging of files already in the download folder (the **Re-process** button in the Download folder card; works logged out). `scan_library` reads `<folder>/<creator>/` (loose root files are skipped), parses names with `parse_library_name`, shows untagged files by default (checkbox: all), 8 per page with creators interleaved round-robin. Same chips as the picker; a click renames the file at once via `retag_file` (collision-safe `-N`, never overwrites or deletes). Resizable/maximisable; thumbnails grow to fill the window (`thumb_box_for`, re-laid out 120ms after a resize). Keys: ←/→ page, 1–8 pick a photo (hover also picks), Q W E R tag it, F11 full screen, Esc leaves full screen or closes; clicking a thumbnail opens the file. Nothing is written to `downloaded.json` (file names don't carry the shortcode).
+- **`DuplicatesDialog`** — **Find duplicates** button (Download folder card, works logged out). `find_duplicate_groups` runs on a background thread with a progress bar: every media file under the folder (subfolders and loose files), grouped when byte-identical (SHA-1) or near-identical (64-bit `dhash` within `DUP_NEAR_DISTANCE` bits, same aspect ratio within `DUP_ASPECT_TOLERANCE`, and `color_distance` of 4x4 colour thumbnails ≤ `DUP_COLOR_DISTANCE`; dHash alone is greyscale and lumps same-layout photos together). Videos compare by first frame (PyAV) or exact bytes only. One group at a time, side by side, picker check circles = KEEP; the best copy (most pixels, then biggest file) starts kept, any number can be kept, at least one. **Recycle the rest** confirms (count + size) then `recycle_files` → `send2trash`; **Skip group** leaves it alone. Keys: 1–9 toggle, Enter recycle, S skip, ←/→ groups, F11, Esc. **View** opens a file in the default app. Never touches `downloaded.json`.
 - **`RecentDownloadsDialog`** — read-only list of the last 10 history entries with archive-status badges.
 
 ## Workflows (see `workflows.html` for diagrams)
@@ -64,6 +65,7 @@ Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carous
 10. **Retry archive failures** — `_retry_archive_worker`. Re-runs the archive move for history entries with `archived=false` (outcome `downloaded` or `marked_archived`), backing off on rate limits and saving after each one.
 11. **Review skipped** — `_download_saved_worker("review_skipped")`. Re-opens the picker for posts whose latest outcome is `skipped`.
 12. **Re-process downloads** — `on_reprocess` → `ReprocessDialog`. Offline, no Instagram requests; only renames files.
+12b. **Find duplicates** — `on_find_duplicates` → `DuplicatesDialog`. Offline; only ever moves files to the Recycle Bin.
 13. **Reload app** — `on_relaunch`. Restarts the process (asks first if a download is running).
 
 ## File-naming convention
@@ -72,7 +74,7 @@ Downloads end up as `<username>/YYYY-MM-DD - <username>.ext`, or `<username>/YYY
 
 ## Main window layout
 
-A slim header strip sits above the cards: app name on the left, a flat **Reload app** utility button on the right. Cards, top to bottom: Account (avatar, dropdown, status, Log in / Remove), Download folder (Change, Re-process), Saved posts (Only new / All saved toggle, Recheck, primary Download button, secondary toolbar), Single post URL, Progress / Log. Card helpers are `_make_card` / `_card_body`; toolbar buttons come from `_toolbar_button`.
+A slim header strip sits above the cards: app name on the left, a flat **Reload app** utility button on the right. Cards, top to bottom: Account (avatar, dropdown, status, Log in / Remove), Download folder (Change, Re-process, Find duplicates), Saved posts (Only new / All saved toggle, Recheck, primary Download button, secondary toolbar), Single post URL, Progress / Log. Card helpers are `_make_card` / `_card_body`; toolbar buttons come from `_toolbar_button`.
 
 The log is collapsible: click the **Log** header row (`_toggle_log`). Collapsed state persists in `config.json` as `log_collapsed`. Each line is prefixed with an `HH:MM:SS` timestamp captured when `log()` is called, not when the queue drains.
 
