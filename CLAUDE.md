@@ -26,7 +26,7 @@ Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carous
 | File | Purpose |
 |---|---|
 | `instagram_downloader.py` | Tk GUI, worker threads, download orchestration, carousel picker, history. Single file, ~2000 lines. |
-| `archive_api.py` | Pure-function HTTP layer for Instagram "Saved collections": `list_collections`, `ensure_archived_collection`, `move_to_archived`, `remove_from_saved`. No Tk imports — `importlib.reload`-friendly. |
+| `archive_api.py` | Pure-function HTTP layer for Instagram "Saved collections": `list_collections`, `ensure_archived_collection`, `move_to_archived`, `remove_from_saved`, plus `iter_saved_media` (the saved-posts listing) and `is_block_error` / `InstagramBlockedError`. No Tk imports — `importlib.reload`-friendly. |
 | `diagnose_archive.py` | Standalone CLI probe for Instagram archive endpoints. Not wired into the GUI; use when IG changes endpoint shape. |
 | `tests/` | pytest suite. No network, no Tk window, never touches the real `config.json`/`downloaded.json` (the `app_module` fixture redirects paths to a temp dir). GUI-module tests skip if tkinter/instaloader/sv_ttk are missing. |
 | `workflows.html` | **Visual wireframe of every workflow.** Open in a browser. |
@@ -46,7 +46,7 @@ Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carous
 ## Workflows (see `workflows.html` for diagrams)
 
 1. **Login / switch account** — `on_login`. Try `<user>.session` first; fall back to password + optional 2FA. Saves session on success, then `_switch_account` resets run-scoped archive state and loads that account's collection ID. Picking another known account in the dropdown logs into it. **Remove** deletes the session file and the config entry but keeps history.
-2. **Download saved** — `_download_saved_worker`. Mode `only_new` (skip shortcodes already in `downloaded.json`) or `all`. Uses a lookahead deque + `ThumbnailPrefetcher`. Per-post pipeline: pick (carousel) → download → rename → archive → record history.
+2. **Download saved** — `_download_saved_worker`. Saved posts are listed by `_iter_saved_posts` → `archive_api.iter_saved_media` (web feed `/api/v1/feed/saved/posts/`, 2s between pages) → `Post.from_iphone_struct`; instaloader's own `Profile.get_saved_posts()` gets `400 feedback_required` since late 2026, don't go back to it. Mode `only_new` (skip shortcodes already in `downloaded.json`) or `all`. Uses a lookahead deque + `ThumbnailPrefetcher`. Per-post pipeline: pick (carousel) → download → rename → archive → record history.
 3. **Single URL** — `on_fetch_url` → regex shortcode → `Post.from_shortcode` → `_handle_post` (same per-post pipeline).
 4. **Carousel picker** — only triggers for `GraphSidecar` posts with `mediacount >= 2` when Pillow is available.
 5. **Archive on Instagram** — `_try_archive` → `_move_to_archived`. Lazily resolves the "Archived" collection ID (`list_collections`, else `ensure_archived_collection` creates it seeded with the current media). **First archive failure disables archiving for the rest of the run** (`_archive_disabled_reason`); local downloads still continue.
@@ -78,6 +78,7 @@ The log is collapsible: click the **Log** header row (`_toggle_log`). Collapsed 
 ## Things to know before changing things
 
 - **Instagram endpoints are fragile.** `archive_api.py` documents which host (`www.instagram.com`, not `i.instagram.com`) and which csrftoken cookie (the `.instagram.com`-domain one) actually work. The iPhone API path hangs. If archive starts failing, run `diagnose_archive.py` to probe each endpoint variant.
+- **Instagram back-off.** Any `feedback_required` / `checkpoint_required` / `challenge_required` / 429 / login-redirect (`archive_api.is_block_error`) stops the whole run, logs a plain explanation, and stores `accounts.<user>.blocked_until` (now + `BLOCK_COOLDOWN_SECS`, 1h) in `config.json`. `_preflight` asks before sending more requests while that's in the future.
 - **`_archive_disabled_reason` is sticky per run.** It's the signal that "archive is broken right now, don't keep hammering" — preserved on purpose.
 - **`sv_ttk` doesn't respect inline colours on `ttk.Button`.** The carousel picker uses raw `tk.Button` for the coloured Download/Skip/Unsave/Cancel buttons.
 - **`Pillow` is optional.** Without it, the carousel picker is disabled and the app downloads every asset of every carousel.
