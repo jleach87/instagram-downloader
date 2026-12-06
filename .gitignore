@@ -1,0 +1,15 @@
+# Instagram session cookies (instaloader pickled cookie jars) - never commit
+*.session
+
+# Personal per-machine state
+config.json
+downloaded.json
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/

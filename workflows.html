@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Instagram Downloader — Workflow Wireframes</title>
+<style>
+  :root {
+    --bg: #1c1c1c; --panel: #262626; --ink: #e6e6e6; --mute: #9a9a9a;
+    --accent: #5aa3ff; --ok: #5fb878; --warn: #ff7676; --line: #3a3a3a;
+    --chip: #333; --code: #0f0f0f;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--ink); }
+  header { padding: 20px 28px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 10; }
+  header h1 { margin: 0 0 4px; font-size: 18px; }
+  header .sub { color: var(--mute); font-size: 12px; }
+  nav { margin-top: 10px; }
+  nav a { color: var(--accent); margin-right: 14px; text-decoration: none; font-size: 13px; }
+  nav a:hover { text-decoration: underline; }
+  main { padding: 24px 28px 80px; max-width: 1200px; margin: 0 auto; }
+  section { margin-bottom: 48px; }
+  h2 { font-size: 16px; border-left: 3px solid var(--accent); padding-left: 10px; margin: 0 0 6px; }
+  .blurb { color: var(--mute); margin: 0 0 14px; }
+  .flow { display: flex; flex-wrap: wrap; gap: 10px; align-items: stretch; background: var(--panel); padding: 16px; border-radius: 8px; border: 1px solid var(--line); }
+  .node { background: var(--code); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; min-width: 140px; max-width: 220px; font-size: 12px; }
+  .node b { display: block; font-size: 13px; margin-bottom: 4px; color: var(--ink); }
+  .node small { color: var(--mute); }
+  .node.start { border-color: var(--accent); }
+  .node.decision { border-color: #d4a73a; background: #2a230f; }
+  .node.io { border-color: #888; background: #222; }
+  .node.api { border-color: #b265d8; background: #221624; }
+  .node.ok { border-color: var(--ok); }
+  .node.err { border-color: var(--warn); }
+  .arrow { display: flex; align-items: center; color: var(--mute); font-size: 18px; padding: 0 2px; }
+  .col { display: flex; flex-direction: column; gap: 6px; }
+  .branch-label { font-size: 10px; color: var(--mute); text-align: center; margin-bottom: -2px; }
+  .legend { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 18px; font-size: 11px; }
+  .legend span { padding: 3px 8px; border-radius: 4px; border: 1px solid var(--line); background: var(--code); }
+  .legend .l-start { border-color: var(--accent); }
+  .legend .l-decision { border-color: #d4a73a; background: #2a230f; }
+  .legend .l-io { border-color: #888; }
+  .legend .l-api { border-color: #b265d8; background: #221624; }
+  .legend .l-ok { border-color: var(--ok); }
+  .legend .l-err { border-color: var(--warn); }
+  .files { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 18px; }
+  .files dt { font-weight: 600; margin-top: 8px; color: var(--accent); font-family: Consolas, monospace; }
+  .files dt:first-child { margin-top: 0; }
+  .files dd { margin: 2px 0 0; color: var(--mute); font-size: 13px; }
+  .files code { color: var(--ink); background: var(--code); padding: 1px 5px; border-radius: 3px; font-size: 12px; }
+  .ui-mock { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; font-family: Consolas, monospace; font-size: 12px; color: var(--mute); white-space: pre; overflow-x: auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Instagram Downloader — Workflow Wireframes</h1>
+  <div class="sub">Saved-posts downloader (Tkinter GUI). Login → pick assets → download → archive on Instagram. See <code>CLAUDE.md</code> for code map.</div>
+  <nav>
+    <a href="#legend">Legend</a>
+    <a href="#files">Files</a>
+    <a href="#login">Login</a>
+    <a href="#saved">Download saved</a>
+    <a href="#single">Single URL</a>
+    <a href="#carousel">Carousel picker</a>
+    <a href="#archive">Archive API</a>
+    <a href="#unsave">Unsave</a>
+    <a href="#test">Test archive</a>
+    <a href="#counts">Check counts</a>
+    <a href="#prefetch">Prefetcher</a>
+    <a href="#ui">Main UI</a>
+  </nav>
+</header>
+
+<main>
+
+<section id="legend">
+  <h2>Legend</h2>
+  <div class="legend">
+    <span class="l-start">start / user action</span>
+    <span class="l-decision">decision</span>
+    <span class="l-io">file / state I/O</span>
+    <span class="l-api">Instagram HTTP call</span>
+    <span class="l-ok">success path</span>
+    <span class="l-err">failure path</span>
+  </div>
+</section>
+
+<section id="files" class="">
+  <h2>File / state map</h2>
+  <p class="blurb">Everything is local to the script dir. No DB.</p>
+  <dl class="files">
+    <dt>instagram_downloader.py</dt><dd>Tk GUI, worker threads, download orchestration, carousel picker, history.</dd>
+    <dt>archive_api.py</dt><dd>Pure-function HTTP layer for Instagram "Saved collections" (list / create / add / unsave).</dd>
+    <dt>diagnose_archive.py</dt><dd>Standalone CLI to probe Instagram archive endpoints when they break. Not wired into the GUI.</dd>
+    <dt>config.json</dt><dd><code>download_folder</code> (global), <code>last_used_account</code>, <code>accounts: { &lt;username&gt;: { archived_collection_id } }</code>. Multi-account aware; migrated automatically from the old flat shape on first launch.</dd>
+    <dt>downloaded.json</dt><dd><code>shortcodes</code> set (dedupe across <b>all</b> accounts) + <code>history</code> list (shortcode, ts, outcome, archived, <b>account</b>). A post pulled on account A is skipped on account B.</dd>
+    <dt>&lt;username&gt;.session</dt><dd>instaloader's pickled cookie jar — one file per account. Discovered on startup and shown in the account dropdown; auto-loaded on selection.</dd>
+    <dt>Instagram Downloader.bat</dt><dd>Launcher.</dd>
+  </dl>
+</section>
+
+<section id="login">
+  <h2>1. Login flow (multi-account)</h2>
+  <p class="blurb"><code>App.on_login</code> — try session file first; password only if missing/broken. The account dropdown lists every <code>&lt;user&gt;.session</code> on disk plus any account in <code>config.json</code>. Picking a different known account from the dropdown <b>auto-triggers</b> <code>on_login</code>. Typing a new name + clicking Log in adds a new account. <b>Remove</b> deletes the cached <code>.session</code> file and forgets the account.</p>
+  <div class="flow">
+    <div class="node start"><b>Pick from dropdown</b><small>or type a new username</small></div>
+    <div class="arrow">→</div>
+    <div class="node decision"><b>Same as logged_in_user?</b><small>noop if so</small></div>
+    <div class="arrow">→</div>
+    <div class="node"><b>New Instaloader + reset _archive_disabled_reason</b></div>
+    <div class="arrow">→</div>
+    <div class="node decision"><b>&lt;user&gt;.session exists?</b></div>
+    <div class="arrow">→</div>
+    <div class="col">
+      <div class="branch-label">yes</div>
+      <div class="node io"><b>load_session_from_file</b><small>instaloader</small></div>
+    </div>
+    <div class="col">
+      <div class="branch-label">no / fails</div>
+      <div class="node start"><b>Password dialog</b></div>
+      <div class="node decision"><b>2FA required?</b></div>
+      <div class="node start"><b>2FA code dialog</b></div>
+      <div class="node api"><b>loader.login / two_factor_login</b></div>
+      <div class="node io"><b>save_session_to_file</b></div>
+    </div>
+    <div class="arrow">→</div>
+    <div class="node ok"><b>_switch_account</b><small>status green, last_used_account saved, archived_collection_id pulled from accounts[user], dropdown refreshed, buttons enable</small></div>
+  </div>
+</section>
+
+<section id="saved">
+  <h2>2. Download saved posts (main flow)</h2>
+  <p class="blurb"><code>_download_saved_worker</code>. Modes: <b>only_new</b> (skip shortcodes in <code>downloaded.json</code>) or <b>all</b>. Background thread; UI updates marshalled via <code>_ui()</code>.</p>
+  <div class="flow">
+    <div class="node start"><b>Click "Download saved posts"</b></div>
+    <div class="arrow">→</div>
+    <div class="node api"><b>Profile.get_saved_posts()</b><small>generator</small></div>
+    <div class="arrow">→</div>
+    <div class="node"><b>Lookahead deque (3)</b><small>refill as we consume</small></div>
+    <div class="arrow">→</div>
+    <div class="node decision"><b>For each post:<br>typename == GraphSidecar &amp; mediacount ≥ 2?</b></div>
+  </div>
+  <div class="flow" style="margin-top: 10px;">
+    <div class="col">
+      <div class="branch-label">carousel + PIL</div>
+      <div class="node api"><b>ThumbnailPrefetcher</b><small>get_or_fetch — block on bg thread</small></div>
+      <div class="node start"><b>CarouselPickerDialog</b></div>
+      <div class="node decision"><b>download / skip / unsave / cancel</b></div>
+    </div>
+    <div class="col">
+      <div class="branch-label">single asset</div>
+      <div class="node"><b>_download_one</b><small>loader.download_post(shortcode)</small></div>
+    </div>
+    <div class="arrow">→</div>
+    <div class="node io"><b>rename_and_cleanup</b><small>temp/&lt;shortcode&gt;/* → YYYY-MM-DD[-N].ext</small></div>
+    <div class="arrow">→</div>
+    <div class="node api"><b>_try_archive</b><small>see flow #5</small></div>
+    <div class="arrow">→</div>
+    <div class="node io"><b>_record_history</b><small>downloaded.json</small></div>
+  </div>
+  <p class="blurb" style="margin-top:10px;">Counters: <code>count_new / count_user_skipped / count_unsaved / skipped_already</code>. Final progress label: "Done — X downloaded, Y skipped".</p>
+</section>
+
+<section id="single">
+  <h2>3. Single URL fetch</h2>
+  <div class="flow">
+    <div class="node start"><b>Paste URL + Fetch</b></div>
+    <div class="arrow">→</div>
+    <div class="node decision"><b>SHORTCODE_RE match?</b><small>instagram.com/(p|reel|tv)/CODE</small></div>
+    <div class="arrow">→</div>
+    <div class="node api"><b>Post.from_shortcode</b></div>
+    <div class="arrow">→</div>
+    <div class="node"><b>_handle_post</b><small>same path as saved-flow per-post</small></div>
+  </div>
+</section>
+
+<section id="carousel">
+  <h2>4. Carousel picker dialog</h2>
+  <p class="blurb"><code>CarouselPickerDialog</code> — modal, ~90% of screen. Grid auto-sized to maximise per-thumb area given the avg aspect ratio. Re-rasterises on resize (80ms debounce).</p>
+  <div class="flow">
+    <div class="node start"><b>Open with PIL thumbs + is_video flags</b></div>
+    <div class="arrow">→</div>
+    <div class="node"><b>User clicks tiles</b><small>red border off → green border on</small></div>
+    <div class="arrow">→</div>
+    <div class="node decision"><b>Action</b></div>
+    <div class="arrow">→</div>
+    <div class="col">
+      <div class="node ok"><b>Download selected (N)</b><small>returns ("download", [indices])</small></div>
+      <div class="node"><b>Skip post</b><small>("skip", None)</small></div>
+      <div class="node err"><b>Unsave</b><small>confirm dialog → ("unsave", None)</small></div>
+      <div class="node err"><b>Cancel run</b><small>("cancel", None) stops the whole batch</small></div>
+    </div>
+  </div>
+</section>
+
+<section id="archive">
+  <h2>5. Archive-on-Instagram flow</h2>
+  <p class="blurb"><code>archive_api</code> — talks to www.instagram.com with browser-style headers + the <code>.instagram.com</code> csrftoken. The i.instagram.com path hangs for this account, so we don't use it.</p>
+  <div class="flow">
+    <div class="node start"><b>_try_archive(post)</b></div>
+    <div class="arrow">→</div>
+    <div class="node decision"><b>_archive_disabled_reason set?</b><small>any prior failure disables for the rest of the run</small></div>
+    <div class="arrow">→</div>
+    <div class="node decision"><b>archived_collection_id in config?</b></div>
+  </div>
+  <div class="flow" style="margin-top: 10px;">
+    <div class="col">
+      <div class="branch-label">no</div>
+      <div class="node api"><b>list_collections</b><small>GET feed/collections/</small></div>
+      <div class="node decision"><b>"Archived" exists?</b></div>
+      <div class="node api"><b>create_collection</b><small>POST feed/create_collection/ — seeds with current media</small></div>
+      <div class="node io"><b>save id to config.accounts[user].archived_collection_id</b><small>per-account</small></div>
+    </div>
+    <div class="col">
+      <div class="branch-label">yes</div>
+      <div class="node api"><b>move_to_archived</b><small>POST feed/save/&lt;media_id&gt;/<br>added_collection_ids</small></div>
+    </div>
+    <div class="arrow">→</div>
+    <div class="node decision"><b>status == ok ?</b></div>
+    <div class="arrow">→</div>
+    <div class="col">
+      <div class="node ok"><b>True</b><small>logged "archived in Instagram"</small></div>
+      <div class="node err"><b>False + reason</b><small>sets _archive_disabled_reason, skips for rest of run</small></div>
+    </div>
+  </div>
+</section>
+
+<section id="unsave">
+  <h2>6. Unsave (saved-by-mistake)</h2>
+  <p class="blurb">User picks "Unsave" in the carousel picker → no media downloaded → post removed from Saved on Instagram and recorded locally so it isn't re-prompted.</p>
+  <div class="flow">
+    <div class="node start"><b>Unsave button (picker)</b></div>
+    <div class="arrow">→</div>
+    <div class="node decision"><b>Confirm dialog</b></div>
+    <div class="arrow">→</div>
+    <div class="node api"><b>archive_api.remove_from_saved</b><small>POST web/save/&lt;media_id&gt;/unsave/</small></div>
+    <div class="arrow">→</div>
+    <div class="node io"><b>_record_history(outcome="unsaved")</b></div>
+  </div>
+</section>
+
+<section id="test">
+  <h2>7. Test archive</h2>
+  <p class="blurb"><code>_test_archive_worker</code> — runs the whole pipeline on the first not-yet-downloaded saved post, so the archive endpoint can be exercised end-to-end without doing a full run.</p>
+  <div class="flow">
+    <div class="node start"><b>Click "Test archive"</b></div>
+    <div class="arrow">→</div>
+    <div class="node api"><b>Iterate saved posts, skip downloaded</b></div>
+    <div class="arrow">→</div>
+    <div class="node"><b>_handle_post</b><small>real picker + real archive call</small></div>
+    <div class="arrow">→</div>
+    <div class="node ok"><b>Log final archive status</b></div>
+  </div>
+</section>
+
+<section id="counts">
+  <h2>8. Check counts</h2>
+  <div class="flow">
+    <div class="node start"><b>Click "Check counts"</b></div>
+    <div class="arrow">→</div>
+    <div class="node api"><b>list(get_saved_posts())</b></div>
+    <div class="arrow">→</div>
+    <div class="node"><b>count vs downloaded.shortcodes</b></div>
+    <div class="arrow">→</div>
+    <div class="node ok"><b>"N new of T total saved"</b></div>
+  </div>
+</section>
+
+<section id="prefetch">
+  <h2>9. ThumbnailPrefetcher (background)</h2>
+  <p class="blurb">Hides Instagram's per-image fetch latency. Refill drains the saved-posts iterator up to LOOKAHEAD=3 ahead and enqueues carousels here; main worker blocks on <code>get_or_fetch</code> only if it arrives at a post before its thumbs are cached.</p>
+  <div class="flow">
+    <div class="node start"><b>enqueue(post)</b><small>idempotent via _enqueued set</small></div>
+    <div class="arrow">→</div>
+    <div class="node"><b>worker thread loop</b><small>waits on Condition</small></div>
+    <div class="arrow">→</div>
+    <div class="node api"><b>get_sidecar_nodes + get_raw(display_url)</b></div>
+    <div class="arrow">→</div>
+    <div class="node io"><b>cache[shortcode] = (images, is_videos)</b></div>
+    <div class="arrow">→</div>
+    <div class="node"><b>notify_all</b><small>unblocks any waiting get_or_fetch</small></div>
+  </div>
+  <p class="blurb" style="margin-top:8px;">After each post is processed: <code>evict(shortcode)</code> to keep memory bounded. <code>cancel()</code> on run finish/exception.</p>
+</section>
+
+<section id="ui">
+  <h2>10. Main UI layout</h2>
+  <div class="ui-mock">┌─ Instagram Downloader ──────────────────────────────────────────┐
+│ Username: [________]  [Log in]   Logged in as @user            │
+│ Download folder: [_______________________________] [Browse...] │
+│ ┌─ Saved posts ───────────────────────────────────────────────┐│
+│ │ ( ) Only new saved posts since last run                     ││
+│ │ ( ) All saved posts                                         ││
+│ │ [Check counts]  N new of T total saved                      ││
+│ │ [Download saved posts]   [Review recent] [Test archive] [Reload]│
+│ └─────────────────────────────────────────────────────────────┘│
+│ [████████░░░░░░░░░░]  12 of 47 — ABCxyz (12/47+)               │
+│ ┌─ Single post URL ───────────────────────────────────────────┐│
+│ │ [https://instagram.com/p/...]                       [Fetch] ││
+│ └─────────────────────────────────────────────────────────────┘│
+│ Log                                                            │
+│ ┌────────────────────────────────────────────────────────────┐ │
+│ │ Downloading ABCxyz (2024-11-12) — 3 of 5 assets...         │ │
+│ │   -> 2024-11-12.jpg                                        │ │
+│ │   archived in Instagram                                    │ │
+│ └────────────────────────────────────────────────────────────┘ │
+└────────────────────────────────────────────────────────────────┘</div>
+</section>
+
+</main>
+</body>
+</html>

@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Instagram Downloader — UI mockup</title>
+<style>
+  :root {
+    --bg: #1c1c1c; --panel: #262626; --panel2: #2e2e2e; --ink: #e6e6e6; --mute: #9a9a9a; --mute2: #6f6f6f;
+    --accent: #5aa3ff; --accent-bg: #1f3a5b; --ok: #5fb878; --warn: #ff7676; --line: #3a3a3a;
+    --chip: #333; --code: #0f0f0f;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--ink); }
+  header { padding: 20px 28px; border-bottom: 1px solid var(--line); }
+  header h1 { margin: 0 0 4px; font-size: 18px; }
+  header .sub { color: var(--mute); font-size: 12px; }
+  main { padding: 24px 28px 80px; max-width: 1500px; margin: 0 auto; }
+  .compare { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
+  .compare h2 { margin: 0 0 8px; font-size: 14px; color: var(--mute); text-transform: uppercase; letter-spacing: 0.5px; }
+  .compare h2.before { border-left: 3px solid #888; padding-left: 10px; }
+  .compare h2.after { border-left: 3px solid var(--accent); padding-left: 10px; }
+  .blurb { color: var(--mute); margin: 0 0 14px; font-size: 13px; }
+
+  /* ---- Tk-ish window shell ---- */
+  .win {
+    background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+    font-family: "Segoe UI", sans-serif;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.4);
+    overflow: hidden;
+  }
+  .titlebar {
+    background: #1a1a1a; padding: 6px 12px; font-size: 12px; color: var(--mute);
+    border-bottom: 1px solid var(--line); display: flex; justify-content: space-between;
+  }
+  .titlebar .ctrls { letter-spacing: 4px; }
+
+  /* ---- BEFORE: dense stacked rows ---- */
+  .before-body { padding: 12px; }
+  .before-row { display: flex; align-items: center; gap: 6px; padding: 6px 0; flex-wrap: wrap; }
+  .before-row label { font-size: 13px; }
+  .tk-entry { background: #2a2a2a; border: 1px solid #444; padding: 4px 8px; font-size: 13px; color: var(--ink); border-radius: 2px; }
+  .tk-combo { background: #2a2a2a; border: 1px solid #444; padding: 4px 22px 4px 8px; font-size: 13px; color: var(--ink); border-radius: 2px; position: relative; min-width: 140px; }
+  .tk-combo::after { content: "▾"; position: absolute; right: 6px; top: 4px; color: var(--mute); }
+  .tk-btn { background: #3a3a3a; border: 1px solid #4a4a4a; padding: 4px 12px; font-size: 13px; color: var(--ink); border-radius: 2px; cursor: default; }
+  .tk-btn.accent { background: #1f6feb; border-color: #2c7df0; color: white; }
+  .tk-btn.danger { background: #a02929; border-color: #b03333; color: white; }
+  .tk-btn.disabled { color: #777; background: #2a2a2a; border-color: #3a3a3a; }
+  .lf {
+    border: 1px solid var(--line); border-radius: 3px; padding: 14px 10px 10px;
+    margin: 8px 0; position: relative;
+  }
+  .lf-title { position: absolute; top: -8px; left: 10px; background: var(--bg); padding: 0 6px; font-size: 12px; color: var(--mute); }
+  .radio { display: flex; align-items: center; gap: 6px; font-size: 13px; padding: 2px 0; }
+  .radio::before { content: ""; width: 12px; height: 12px; border-radius: 50%; border: 1px solid #666; display: inline-block; }
+  .radio.on::before { background: var(--accent); box-shadow: inset 0 0 0 2px var(--bg); border-color: var(--accent); }
+  .progress-old { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+  .bar { flex: 1; height: 8px; background: #2a2a2a; border-radius: 4px; overflow: hidden; }
+  .bar .fill { height: 100%; background: var(--accent); width: 58%; }
+  .log-old {
+    background: #0f0f0f; border: 1px solid var(--line); border-radius: 2px;
+    padding: 8px; font-family: Consolas, monospace; font-size: 11px; color: #ccc;
+    height: 110px; overflow: hidden;
+  }
+  .status-old { font-size: 12px; color: var(--ok); font-weight: 600; }
+  .button-row-cramped { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 8px; }
+
+  /* ---- AFTER: card-based modern layout ---- */
+  .after-body { padding: 18px; display: flex; flex-direction: column; gap: 14px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+    padding: 14px 16px;
+  }
+  .card-hd { display: flex; align-items: center; justify-content: space-between; }
+  .card-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--mute2); margin-bottom: 8px; font-weight: 600; }
+
+  /* Account card */
+  .acct { display: flex; align-items: center; gap: 12px; }
+  .avatar {
+    width: 36px; height: 36px; border-radius: 50%;
+    background: linear-gradient(135deg, #d62976, #fa7e1e);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 15px; color: white;
+  }
+  .acct-info { flex: 1; }
+  .acct-name { font-weight: 600; font-size: 15px; }
+  .acct-status { font-size: 12px; color: var(--ok); display: flex; align-items: center; gap: 5px; }
+  .acct-status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+  .acct-actions { display: flex; gap: 6px; }
+  .btn {
+    background: var(--panel2); border: 1px solid var(--line); padding: 6px 14px;
+    font-size: 13px; color: var(--ink); border-radius: 4px; cursor: default;
+    font-family: inherit;
+  }
+  .btn:hover { background: #383838; }
+  .btn.ghost { background: transparent; }
+  .btn.accent { background: var(--accent); border-color: var(--accent); color: #0a1a2e; font-weight: 600; }
+  .btn.danger-ghost { background: transparent; color: var(--warn); border-color: rgba(255,118,118,0.3); }
+
+  /* Folder card */
+  .folder-row { display: flex; align-items: center; gap: 12px; }
+  .folder-icon { font-size: 22px; }
+  .folder-path { flex: 1; font-family: Consolas, monospace; font-size: 13px; color: var(--ink); }
+  .folder-path .mute { color: var(--mute); }
+
+  /* Saved-posts card */
+  .seg {
+    display: inline-flex; background: var(--code); border: 1px solid var(--line);
+    border-radius: 6px; padding: 3px; gap: 2px;
+  }
+  .seg .opt { padding: 5px 14px; font-size: 13px; color: var(--mute); border-radius: 4px; cursor: default; }
+  .seg .opt.on { background: var(--accent-bg); color: var(--ink); }
+  .meta { font-size: 12px; color: var(--mute); }
+  .meta .num { color: var(--ink); font-weight: 600; }
+  .primary-action {
+    width: 100%;
+    background: linear-gradient(180deg, #2c7df0, #1f6feb);
+    border: none; padding: 14px 18px; font-size: 15px; color: white; font-weight: 600;
+    border-radius: 6px; cursor: default; display: flex; justify-content: center; align-items: center; gap: 10px;
+    margin-top: 12px;
+    box-shadow: 0 1px 0 rgba(255,255,255,0.1) inset, 0 1px 3px rgba(0,0,0,0.3);
+  }
+  .primary-action .arrow { font-size: 17px; }
+  .toolbar {
+    margin-top: 12px; display: flex; gap: 4px; flex-wrap: wrap;
+    padding-top: 12px; border-top: 1px solid var(--line);
+  }
+  .toolbar .tbtn {
+    background: transparent; border: none; padding: 6px 10px;
+    font-size: 12px; color: var(--mute); border-radius: 4px; cursor: default;
+    display: flex; align-items: center; gap: 6px;
+  }
+  .toolbar .tbtn:hover { background: var(--panel2); color: var(--ink); }
+  .toolbar .tbtn .ic { opacity: 0.7; }
+
+  /* Single-URL card */
+  .url-row { display: flex; gap: 8px; align-items: center; }
+  .url-input {
+    flex: 1; background: var(--code); border: 1px solid var(--line);
+    padding: 8px 12px; font-size: 13px; color: var(--ink); border-radius: 4px;
+    font-family: Consolas, monospace;
+  }
+
+  /* Status strip */
+  .status-strip {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+    padding: 10px 14px; display: flex; align-items: center; gap: 12px;
+  }
+  .progress-new { flex: 1; height: 6px; background: var(--code); border-radius: 3px; overflow: hidden; }
+  .progress-new .fill { height: 100%; background: linear-gradient(90deg, var(--accent), #7ab9ff); width: 58%; }
+  .status-text { font-size: 12px; color: var(--mute); white-space: nowrap; }
+  .status-text .em { color: var(--ink); }
+
+  /* Collapsible log */
+  .log-card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  .log-hd {
+    padding: 10px 14px; display: flex; align-items: center; justify-content: space-between;
+    font-size: 12px; color: var(--mute); cursor: default; border-bottom: 1px solid var(--line);
+  }
+  .log-hd .chev { color: var(--mute2); }
+  .log-body {
+    padding: 10px 14px; font-family: Consolas, monospace; font-size: 11px;
+    color: #c8c8c8; max-height: 110px; overflow: hidden; line-height: 1.5;
+  }
+  .log-body .mute { color: var(--mute2); }
+  .log-body .ok { color: var(--ok); }
+
+  /* Annotations */
+  .notes { margin-top: 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px 20px; }
+  .notes h3 { margin: 0 0 10px; font-size: 13px; color: var(--accent); }
+  .notes ul { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.7; color: var(--ink); }
+  .notes ul li b { color: var(--accent); }
+  .notes .caveat { color: var(--warn); }
+</style>
+</head>
+<body>
+<header>
+  <h1>UI mockup — modernize within sv_ttk</h1>
+  <div class="sub">Same Tkinter widgets, regrouped and restyled. No new dependencies. Picker dialog not shown — it's already in good shape.</div>
+</header>
+
+<main>
+
+<div class="compare">
+
+  <!-- ============ BEFORE ============ -->
+  <div>
+    <h2 class="before">Today</h2>
+    <p class="blurb">Six stacked rows, controls competing for the eye, every action equally weighted.</p>
+    <div class="win">
+      <div class="titlebar"><span>Instagram Downloader</span><span class="ctrls">─ ☐ ✕</span></div>
+      <div class="before-body">
+        <div class="before-row">
+          <label>Account:</label>
+          <div class="tk-combo">jordan</div>
+          <button class="tk-btn accent">Log in</button>
+          <button class="tk-btn">Remove</button>
+          <span class="status-old">Logged in as @jordan</span>
+        </div>
+        <div class="before-row">
+          <label>Download folder:</label>
+          <input class="tk-entry" style="flex:1; min-width: 200px;" value="D:\Instagram Saved">
+          <button class="tk-btn">Browse...</button>
+        </div>
+        <div class="lf">
+          <span class="lf-title">Saved posts</span>
+          <div class="radio on">Only new saved posts since last run</div>
+          <div class="radio">All saved posts</div>
+          <div class="before-row">
+            <button class="tk-btn">Check counts</button>
+            <span style="font-size:13px;color:var(--mute);">12 new of 348 total saved</span>
+          </div>
+          <div class="button-row-cramped">
+            <button class="tk-btn accent">Download saved posts</button>
+            <button class="tk-btn">Review skipped</button>
+            <button class="tk-btn">Retry archive failures</button>
+            <button class="tk-btn">Review recent downloads</button>
+            <button class="tk-btn">Test archive</button>
+            <button class="tk-btn">Reload (relaunch app)</button>
+          </div>
+        </div>
+        <div class="progress-old">
+          <div class="bar"><div class="fill"></div></div>
+          <span style="font-size:12px;color:var(--mute);">7 of 12 — DC1abc23</span>
+        </div>
+        <div class="lf">
+          <span class="lf-title">Single post URL</span>
+          <div class="before-row">
+            <input class="tk-entry" style="flex:1;" value="https://instagram.com/p/...">
+            <button class="tk-btn">Fetch</button>
+          </div>
+        </div>
+        <label style="font-size:12px;color:var(--mute);">Log</label>
+        <div class="log-old">
+Logged in as @jordan.
+Fetching saved posts (only_new)...
+Downloading DC1abc23 (2026-05-19)...
+  -> 2026-05-19.jpg
+  -> 2026-05-19-2.jpg
+  archived in Instagram
+Downloading DC2xyz45 (2026-05-18)...
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ AFTER ============ -->
+  <div>
+    <h2 class="after">Proposed</h2>
+    <p class="blurb">Card-grouped, one primary action, secondary tools demoted to a toolbar. Same widgets — better spacing and weight.</p>
+    <div class="win">
+      <div class="titlebar"><span>Instagram Downloader</span><span class="ctrls">─ ☐ ✕</span></div>
+      <div class="after-body">
+
+        <!-- Account card -->
+        <div class="card">
+          <div class="acct">
+            <div class="avatar">J</div>
+            <div class="acct-info">
+              <div class="acct-name">@jordan</div>
+              <div class="acct-status">Logged in</div>
+            </div>
+            <div class="acct-actions">
+              <button class="btn ghost">Switch ▾</button>
+              <button class="btn danger-ghost">Remove</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Folder card -->
+        <div class="card">
+          <div class="card-label">Download folder</div>
+          <div class="folder-row">
+            <span class="folder-icon">📁</span>
+            <span class="folder-path"><span class="mute">D:\</span>Instagram Saved</span>
+            <button class="btn">Change</button>
+          </div>
+        </div>
+
+        <!-- Saved posts card -->
+        <div class="card">
+          <div class="card-hd">
+            <div class="card-label" style="margin: 0;">Saved posts</div>
+            <div class="meta"><span class="num">12</span> new of <span class="num">348</span> · <a href="#" style="color:var(--accent); text-decoration:none; font-size:12px;">Recheck</a></div>
+          </div>
+          <div style="margin-top: 10px;">
+            <div class="seg">
+              <div class="opt on">Only new</div>
+              <div class="opt">All saved</div>
+            </div>
+          </div>
+          <button class="primary-action">Download 12 new saved posts <span class="arrow">→</span></button>
+          <div class="toolbar">
+            <button class="tbtn"><span class="ic">⟲</span> Retry archive failures</button>
+            <button class="tbtn"><span class="ic">↩</span> Review skipped</button>
+            <button class="tbtn"><span class="ic">⏵</span> Test archive</button>
+            <button class="tbtn"><span class="ic">📜</span> Recent downloads</button>
+            <button class="tbtn" style="margin-left: auto;"><span class="ic">⟳</span> Reload app</button>
+          </div>
+        </div>
+
+        <!-- Single URL card -->
+        <div class="card">
+          <div class="card-label">Or fetch a single post</div>
+          <div class="url-row">
+            <input class="url-input" value="https://instagram.com/p/...">
+            <button class="btn accent">Fetch</button>
+          </div>
+        </div>
+
+        <!-- Status strip -->
+        <div class="status-strip">
+          <div class="progress-new"><div class="fill"></div></div>
+          <div class="status-text"><span class="em">7 of 12</span> — DC1abc23 archived</div>
+        </div>
+
+        <!-- Collapsible log -->
+        <div class="log-card">
+          <div class="log-hd">
+            <span>▾ Log</span>
+            <span class="chev">5 entries</span>
+          </div>
+          <div class="log-body">
+<span class="mute">10:42:01</span> Logged in as @jordan.<br>
+<span class="mute">10:42:18</span> Fetching saved posts (only_new)...<br>
+<span class="mute">10:42:24</span> Downloading DC1abc23 (2026-05-19)...<br>
+<span class="mute">10:42:26</span>   → 2026-05-19.jpg<br>
+<span class="mute">10:42:27</span>   <span class="ok">archived in Instagram</span>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="notes">
+  <h3>What's changing — and what's actually achievable in sv_ttk</h3>
+  <ul>
+    <li><b>Card layout</b> — replace `ttk.LabelFrame` with `tk.Frame` styled with `relief=flat`, a `background` matching the panel color, and explicit `padx`/`pady` for breathing room. Round corners aren't a thing in Tk, but a subtle 1px border on a slightly-lighter background reads as a card.</li>
+    <li><b>Account avatar circle</b> — draw on a small `tk.Canvas` (filled oval + the first letter of the username). Fully native, ~10 lines.</li>
+    <li><b>Status pill</b> — `tk.Label` with explicit `bg`/`fg` and `padx`. Green dot is a `•` glyph or a tiny canvas circle.</li>
+    <li><b>Segmented toggle</b> — two `ttk.Radiobutton`s styled via a custom `ttk.Style` (`Toolbutton`), packed side-by-side in a sunken `tk.Frame`. sv_ttk supports `Toolbutton` styling.</li>
+    <li><b>Primary action button</b> — `ttk.Button` with `style="Accent.TButton"` already exists today; just enlarge font/padding via the style and let the button label change to "Download 12 new saved posts" once the count is known.</li>
+    <li><b>Secondary toolbar</b> — small `tk.Button`s with `relief=flat`, no border, muted text, hover via `<Enter>`/`<Leave>` bindings to swap `bg`. Same pattern the carousel picker's eye button already uses.</li>
+    <li><b>Collapsible log</b> — pack a header `ttk.Frame` with a click handler that `pack_forget()`s the `ScrolledText`. Two lines of code.</li>
+    <li class="caveat"><b>Things sv_ttk WON'T do for you:</b> drop shadows, rounded corners on real widgets, gradients on `ttk.Button` (the mockup's gradient on the primary action is fake — Tk will give you a flat accent color, which still looks fine), CSS-style transitions.</li>
+  </ul>
+</div>
+
+</main>
+</body>
+</html>
