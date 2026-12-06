@@ -63,6 +63,9 @@ APP_USER_MODEL_ID = "jleach87.InstagramDownloader"
 # Picker tags: shown as chips under each item, added to the file name as
 # "date - tag - creator". Editable as "tags" in config.json.
 DEFAULT_TAGS = ["shirtless", "legs", "boring", "bulge"]
+# Tag chip look, shared by the picker grid, its viewer and Re-process.
+CHIP_FONT = ("Segoe UI Semibold", 11)
+CHIP_PADX, CHIP_PADY = 14, 5
 VIEWER_TAG_KEYS = "qwertyui"  # full-size viewer: Q W E R ... toggle tags 1, 2, 3, 4 ...
 MEDIA_EXTS = {".jpg", ".jpeg", ".png", ".mp4"}
 SHORTCODE_RE = re.compile(r"instagram\.com/(?:p|reel|tv)/([A-Za-z0-9_-]+)")
@@ -149,7 +152,7 @@ def capture_window_geometry(win) -> dict | None:
         win.update_idletasks()
         geom = win.wm_geometry()
         try:
-            zoomed = win.state() == "zoomed"
+            zoomed = win.state() == "zoomed" or bool(win.attributes("-fullscreen"))
         except tk.TclError:
             zoomed = False
     except tk.TclError:
@@ -174,6 +177,33 @@ def apply_window_geometry(win, saved) -> bool:
         except tk.TclError:
             pass  # not supported outside Windows
     return True
+
+
+def enable_fullscreen(win, on_escape=None) -> None:
+    """F11 toggles true full screen on a window; Esc leaves full screen, or
+    calls on_escape when the window isn't full screen."""
+    def is_full() -> bool:
+        try:
+            return bool(win.attributes("-fullscreen"))
+        except tk.TclError:
+            return False
+
+    def toggle(_e=None):
+        try:
+            win.attributes("-fullscreen", not is_full())
+        except tk.TclError:
+            pass
+        return "break"
+
+    def escape(_e=None):
+        if is_full():
+            return toggle()
+        if on_escape is not None:
+            on_escape()
+        return "break"
+
+    win.bind("<F11>", toggle)
+    win.bind("<Escape>", escape)
 
 
 def summarize_run(entries: list[dict], already: int = 0) -> tuple[str, int]:
@@ -607,7 +637,7 @@ class MediaViewer:
             for t_i, tag in enumerate(picker.tag_names):
                 key = VIEWER_TAG_KEYS[t_i].upper() if t_i < len(VIEWER_TAG_KEYS) else ""
                 chip = tk.Label(tag_bar, text=f"{key}  {tag}" if key else tag, cursor="hand2",
-                                font=("Segoe UI", 10), padx=12, pady=4, bd=0)
+                                font=CHIP_FONT, padx=CHIP_PADX, pady=CHIP_PADY, bd=0)
                 chip.pack(side="left", padx=4)
                 chip.bind("<Button-1>", lambda _e, t=tag: self.toggle_tag(t))
                 self.tag_chips[tag] = chip
@@ -862,13 +892,13 @@ class CarouselPickerDialog:
     CHECK_BLUE = (10, 132, 255)
     BORDER_THICKNESS = 0
 
-    SHORTCUT_HINT = "Click or 1–9 to select · tags select too · D download · S skip · A mark archived"
+    SHORTCUT_HINT = "Click or 1–9 to select · tags select too · D download · S skip · A mark archived · F11 full screen"
 
     CELL_PADX = 6
     CELL_PADY = 6
     BADGE_H = 34  # rough height of the number label / Play button under each thumb
     CHIPS_PER_ROW = 2
-    CHIP_ROW_H = 24  # one row of tag chips under a thumb
+    CHIP_ROW_H = 36  # one row of tag chips under a thumb
     CHIP_ON = ("#0a84ff", "#ffffff")
     CHIP_OFF = ("#2e2e2e", "#cfcfcf")
 
@@ -914,7 +944,9 @@ class CarouselPickerDialog:
         except Exception:
             author = post.shortcode
         self.win.title(f"Pick assets — {author} · {post.shortcode} ({post.date_utc.date().isoformat()})")
-        self.win.transient(parent)
+        # Not transient: Windows gives transient windows no maximise button.
+        # The grab keeps it modal; F11 toggles full screen.
+        enable_fullscreen(self.win)
         self.win.configure(bg=self.BG)
         self.win.grab_set()
         self.win.protocol("WM_DELETE_WINDOW", self._on_skip)
@@ -984,9 +1016,9 @@ class CarouselPickerDialog:
                 chips.pack(pady=(4, 0))
                 self.chip_labels[i] = {}
                 for t_i, tag in enumerate(self.tag_names):
-                    chip = tk.Label(chips, text=tag, font=("Segoe UI", 9), padx=8, pady=1,
+                    chip = tk.Label(chips, text=tag, font=CHIP_FONT, padx=CHIP_PADX, pady=CHIP_PADY,
                                     cursor="hand2", bd=0)
-                    chip.grid(row=t_i // self.CHIPS_PER_ROW, column=t_i % self.CHIPS_PER_ROW, padx=2, pady=2)
+                    chip.grid(row=t_i // self.CHIPS_PER_ROW, column=t_i % self.CHIPS_PER_ROW, padx=3, pady=3)
                     chip.bind("<Button-1>", lambda _e, idx=i, t=tag: self._toggle_tag(idx, t))
                     self.chip_labels[i][tag] = chip
                 self._render_chips(i)
@@ -1050,6 +1082,8 @@ class CarouselPickerDialog:
             px = parent.winfo_rootx() + (parent.winfo_width() // 2)
             py = parent.winfo_rooty() + (parent.winfo_height() // 2)
             self.win.geometry(f"{target_w}x{target_h}+{max(0, px - target_w // 2)}+{max(0, py - target_h // 2)}")
+        self.win.lift()
+        self.win.focus_force()
 
     def _bind_shortcuts(self) -> None:
         """Picker keys. They live on the picker window only, so the full-size
@@ -1497,16 +1531,24 @@ class ReprocessDialog:
     creators mixed, the same tag chips as the picker. A tag click renames the
     file in place right away (`retag_file`); nothing is ever deleted. Keys:
     ← → or PgUp/PgDn page, 1–8 pick the item that Q W E R ... tag (the
-    mouse also picks it), Esc closes. Click a thumbnail to open the file."""
+    mouse also picks it), F11 full screen, Esc leaves full screen / closes.
+    Click a thumbnail to open the file. Resizable and maximisable; the
+    thumbnails grow to fill the window. Where it was left comes back via
+    `saved_geometry` / `on_close`."""
 
     BG = "#1c1c1c"
     PER_PAGE = 8
     COLS = 4
-    THUMB = (210, 250)
+    THUMB = (160, 190)  # smallest thumbnail box; it grows with the window
+    CELL_CHROME_H = 125  # caption, file name and two rows of chips under a thumb
     FOCUS = "#0a84ff"
 
-    def __init__(self, parent: tk.Tk, root_dir: Path, tags: list[str], log) -> None:
+    def __init__(self, parent: tk.Tk, root_dir: Path, tags: list[str], log,
+                 saved_geometry: dict | None = None, on_close=None) -> None:
         self.root_dir = root_dir
+        self.on_close = on_close
+        self.thumb = self.THUMB
+        self._resize_job: str | None = None
         self.tag_names = list(tags)
         self.log = log
         self.page = 0
@@ -1518,7 +1560,9 @@ class ReprocessDialog:
         self.win = tk.Toplevel(parent)
         self.win.title(f"Re-process downloads — {root_dir}")
         self.win.configure(bg=self.BG)
-        self.win.transient(parent)
+        self.win.minsize(900, 780)
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        # Not transient: Windows gives transient windows no maximise button.
 
         top = tk.Frame(self.win, bg=self.BG)
         top.pack(fill="x", padx=16, pady=(12, 4))
@@ -1542,10 +1586,10 @@ class ReprocessDialog:
                  font=("Segoe UI", 10)).pack(side="left", padx=12)
         self.next_btn = ttk.Button(bottom, text="Next  ›", command=lambda: self.goto(self.page + 1), cursor="hand2")
         self.next_btn.pack(side="left")
-        ttk.Button(bottom, text="Close", command=self.win.destroy, cursor="hand2").pack(side="right")
+        ttk.Button(bottom, text="Close", command=self.close, cursor="hand2").pack(side="right")
         n = min(len(self.tag_names), len(VIEWER_TAG_KEYS))
         keys = " ".join(VIEWER_TAG_KEYS[:n].upper())
-        tk.Label(bottom, text=f"← → page  ·  1–8 or mouse picks a photo  ·  {keys} tag it  ·  click photo to open",
+        tk.Label(bottom, text=f"← → page  ·  1–8 or mouse picks a photo  ·  {keys} tag it  ·  F11 full screen  ·  click photo to open",
                  bg=self.BG, fg="#6f6f6f", font=("Segoe UI", 9)).pack(side="right", padx=12)
 
         for key in ("<Left>", "<Prior>"):
@@ -1557,11 +1601,43 @@ class ReprocessDialog:
         for t_i, tag in enumerate(self.tag_names[:len(VIEWER_TAG_KEYS)]):
             for k in (VIEWER_TAG_KEYS[t_i], VIEWER_TAG_KEYS[t_i].upper()):
                 self.win.bind(f"<KeyPress-{k}>", lambda _e, t=tag: self.toggle_tag(self.focus, t))
-        self.win.bind("<Escape>", lambda _e: self.win.destroy())
+        enable_fullscreen(self.win, on_escape=self.close)
 
-        self.win.geometry("1040x840")
+        if not apply_window_geometry(self.win, saved_geometry):
+            self.win.geometry("1120x940")
         self.rescan()
-        self.win.focus_set()
+        self.grid.bind("<Configure>", self._on_grid_configure)
+        self.win.lift()
+        self.win.focus_force()
+
+    def close(self) -> None:
+        geom = capture_window_geometry(self.win)
+        if geom and self.on_close is not None:
+            self.on_close(geom)
+        self.win.destroy()
+
+    def thumb_box_for(self, width: int, height: int) -> tuple[int, int]:
+        """Thumbnail box that fills a grid area of width x height (4 x 2 cells),
+        never smaller than THUMB."""
+        rows = math.ceil(self.PER_PAGE / self.COLS)
+        w = width // self.COLS - 2 * 6 - 4
+        h = height // rows - 2 * 6 - 4 - self.CELL_CHROME_H
+        return max(self.THUMB[0], w), max(self.THUMB[1], h)
+
+    def _on_grid_configure(self, e) -> None:
+        if self._resize_job is not None:
+            self.win.after_cancel(self._resize_job)
+        self._resize_job = self.win.after(120, lambda: self._apply_size(e.width, e.height))
+
+    def _apply_size(self, width: int, height: int) -> None:
+        self._resize_job = None
+        box = self.thumb_box_for(width, height)
+        if abs(box[0] - self.thumb[0]) < 8 and abs(box[1] - self.thumb[1]) < 8:
+            return
+        self.thumb = box
+        focus = self.focus
+        self.goto(self.page)
+        self.set_focus(focus)
 
     # ---- data ----
 
@@ -1612,22 +1688,23 @@ class ReprocessDialog:
             cell.grid(row=slot // self.COLS, column=slot % self.COLS, padx=6, pady=6, sticky="n")
             # Fixed-size box so square and portrait photos line up in rows.
             thumb = tk.Label(cell, bg=self.BG, cursor="hand2", bd=0,
-                             width=self.THUMB[0], height=self.THUMB[1])
+                             width=self.thumb[0], height=self.thumb[1])
             thumb.pack()
-            photo = ImageTk.PhotoImage(library_thumbnail(item, self.THUMB))
+            photo = ImageTk.PhotoImage(library_thumbnail(item, self.thumb))
             thumb.configure(image=photo)
             self.photos.append(photo)
             thumb.bind("<Button-1>", lambda _e, it=item: open_with_default_app(it.path))
             caption = tk.Label(cell, bg=self.BG, fg="#cfcfcf", font=("Segoe UI", 9))
             caption.pack(pady=(4, 0))
-            name = tk.Label(cell, bg=self.BG, fg="#6f6f6f", font=("Segoe UI", 8), wraplength=self.THUMB[0])
+            name = tk.Label(cell, bg=self.BG, fg="#6f6f6f", font=("Segoe UI", 8), wraplength=self.thumb[0])
             name.pack()
             chips_row = tk.Frame(cell, bg=self.BG)
             chips_row.pack(pady=(4, 0))
             chips = {}
             for t_i, tag in enumerate(self.tag_names):
-                chip = tk.Label(chips_row, text=tag, font=("Segoe UI", 9), padx=8, pady=1, cursor="hand2", bd=0)
-                chip.grid(row=t_i // 2, column=t_i % 2, padx=2, pady=2)
+                chip = tk.Label(chips_row, text=tag, font=CHIP_FONT, padx=CHIP_PADX, pady=CHIP_PADY,
+                                cursor="hand2", bd=0)
+                chip.grid(row=t_i // 2, column=t_i % 2, padx=3, pady=3)
                 chip.bind("<Button-1>", lambda _e, k=slot, t=tag: self.toggle_tag(k, t))
                 chips[tag] = chip
             for w in (cell, thumb, caption, name, chips_row, *chips.values()):
@@ -2856,7 +2933,11 @@ class App:
         if not self.folder_var.get() or not folder.is_dir():
             messagebox.showinfo("Re-process", "Pick an existing download folder first.", parent=self.root)
             return
-        ReprocessDialog(self.root, folder, self._tag_names(), self.log)
+        def remember(geom: dict) -> None:
+            self.cfg["reprocess_geometry"] = geom
+            save_json(CONFIG_PATH, self.cfg)
+        ReprocessDialog(self.root, folder, self._tag_names(), self.log,
+                        saved_geometry=self.cfg.get("reprocess_geometry"), on_close=remember)
 
     def on_review_recent(self) -> None:
         RecentDownloadsDialog(self.root, self.history[-10:]).run()
