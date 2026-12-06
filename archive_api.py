@@ -274,3 +274,39 @@ def iter_saved_media(
         wait = min_interval - (clock() - started)
         if wait > 0:
             sleep(wait)
+
+
+PROFILE_INFO_URL = f"{BASE}/api/v1/users/web_profile_info/"
+
+
+def fetch_profile_pic(session: requests.Session, logged_in_user: str, username: str | None = None) -> bytes:
+    """Return the image bytes of `username`'s profile picture (default: the
+    logged-in user). Costs one Instagram API request (web_profile_info, the
+    same call the web app makes when you open a profile) plus one CDN image
+    download. Raises InstagramBlockedError when Instagram says to back off,
+    RuntimeError for any other unexpected answer."""
+    username = username or logged_in_user
+    headers = _browser_headers(session, logged_in_user)
+    headers["Referer"] = f"{BASE}/{username}/"
+    resp = session.get(PROFILE_INFO_URL, params={"username": username}, headers=headers,
+                       timeout=20, allow_redirects=False)
+    if _is_login_redirect(resp):
+        raise InstagramBlockedError(f"{RATE_LIMIT_MARKER} (profile info 302 -> login)")
+    try:
+        body = resp.json()
+    except Exception:
+        body = None
+    message = body.get("message") if isinstance(body, dict) else None
+    if resp.status_code == 429:
+        raise InstagramBlockedError(f"profile info returned 429 Too Many Requests: {message or ''}".rstrip(": "))
+    if message in BLOCK_MESSAGES:
+        raise InstagramBlockedError(f"profile info returned {resp.status_code} {message}")
+    user = ((body or {}).get("data") or {}).get("user") if isinstance(body, dict) else None
+    url = (user or {}).get("profile_pic_url_hd") or (user or {}).get("profile_pic_url")
+    if resp.status_code != 200 or not url:
+        snippet = message or (resp.text or "")[:160]
+        raise RuntimeError(f"profile info returned {resp.status_code}: {snippet!r}")
+    img = session.get(url, headers={"User-Agent": BROWSER_UA, "Referer": f"{BASE}/"}, timeout=20)
+    if img.status_code != 200 or not img.content:
+        raise RuntimeError(f"profile picture download returned {img.status_code}")
+    return img.content

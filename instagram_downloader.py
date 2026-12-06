@@ -51,6 +51,8 @@ ARCHIVED_COLLECTION_NAME = "Archived"
 # After Instagram says feedback_required / checkpoint / 429, wait this long
 # before the app will hit it again without asking first.
 BLOCK_COOLDOWN_SECS = 60 * 60
+# Profile pictures are cached in avatars/<user>.jpg and refetched at most this often.
+AVATAR_MAX_AGE_SECS = 7 * 24 * 60 * 60
 # Saved posts per page for Recheck. Instagram's own default is ~21.
 RECHECK_PAGE_SIZE = 100
 
@@ -985,10 +987,73 @@ class App:
         """Return the inner frame of a card (where children should be packed)."""
         return getattr(card, "_inner", card)
 
+    # ---------- Instagram profile picture ----------
+
+    def _avatar_path(self, username: str) -> Path:
+        return SCRIPT_DIR / "avatars" / f"{username}.jpg"
+
+    def _refresh_avatar(self, username: str) -> None:
+        """Show the logged-in account's real profile picture. Uses the cached
+        copy when it's under a week old; otherwise fetches it once in the
+        background (one Instagram request). Any failure keeps the letter
+        avatar. Needs Pillow for the circular crop."""
+        self._draw_avatar(self.avatar_canvas, self.username_var.get())
+        if not PIL_AVAILABLE or not self.loader:
+            return
+        path = self._avatar_path(username)
+        try:
+            fresh = time.time() - path.stat().st_mtime < AVATAR_MAX_AGE_SECS
+        except OSError:
+            fresh = False
+        if fresh or self._blocked_until(username) > time.time():
+            return
+        session = self._session()
+
+        def work() -> None:
+            try:
+                data = archive_api.fetch_profile_pic(session, username)
+                Image.open(BytesIO(data)).verify()  # refuse anything that isn't an image
+                path.parent.mkdir(exist_ok=True)
+                tmp = path.with_suffix(".tmp")
+                tmp.write_bytes(data)
+                tmp.replace(path)
+            except Exception as e:
+                if archive_api.is_block_error(e):
+                    self._note_instagram_block(e)
+                else:
+                    self.log(f"(Couldn't fetch the profile picture, keeping the letter avatar: {e})")
+                return
+            self._ui(lambda: self._draw_avatar(self.avatar_canvas, self.username_var.get()))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _avatar_photo(self, username: str, size: int):
+        """Circular PhotoImage of the cached profile picture, or None."""
+        if not PIL_AVAILABLE:
+            return None
+        try:
+            from PIL import ImageDraw, ImageOps
+            big = size * 4  # draw large and shrink, for a smooth edge
+            img = ImageOps.fit(Image.open(self._avatar_path(username)).convert("RGB"), (big, big))
+            mask = Image.new("L", (big, big), 0)
+            ImageDraw.Draw(mask).ellipse((0, 0, big - 1, big - 1), fill=255)
+            img.putalpha(mask)
+            return ImageTk.PhotoImage(img.resize((size, size), Image.LANCZOS))
+        except Exception:
+            return None
+
     def _draw_avatar(self, canvas: tk.Canvas, username: str) -> None:
-        """Draw a colored circle with the first letter of the username on a canvas."""
+        """Draw the signed-in account's profile picture, or a coloured circle
+        with the first letter of the username."""
         canvas.delete("all")
         size = int(canvas["width"])
+        if username and username == getattr(self, "logged_in_user", None):
+            photo = self._avatar_photo(username, size - 2)
+            if photo is not None:
+                canvas._photo = photo  # keep a reference or Tk drops the image
+                canvas.create_image(size // 2, size // 2, image=photo)
+                canvas.create_oval(1, 1, size - 1, size - 1, outline=self._border, width=1)
+                return
         if not username:
             canvas.create_oval(2, 2, size - 2, size - 2,
                                fill=self._panel2, outline=self._border, width=1)
@@ -1534,6 +1599,7 @@ class App:
         self.status_lbl.configure(foreground=self._status_ok)
         self.account_combo["values"] = self._known_accounts()
         self._refresh_button_state()
+        self._refresh_avatar(username)
 
     def _on_account_chosen(self) -> None:
         chosen = self.username_var.get().strip()
@@ -1559,6 +1625,10 @@ class App:
                 session_file.unlink()
         except OSError as e:
             self.log(f"(could not delete session file: {e})")
+        try:
+            self._avatar_path(username).unlink(missing_ok=True)
+        except OSError:
+            pass
         self.cfg.get("accounts", {}).pop(username, None)
         if self.cfg.get("last_used_account") == username:
             self.cfg["last_used_account"] = ""

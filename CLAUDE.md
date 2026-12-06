@@ -26,13 +26,14 @@ Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carous
 | File | Purpose |
 |---|---|
 | `instagram_downloader.py` | Tk GUI, worker threads, download orchestration, carousel picker, history. Single file, ~2000 lines. |
-| `archive_api.py` | Pure-function HTTP layer for Instagram "Saved collections": `list_collections`, `ensure_archived_collection`, `move_to_archived`, `remove_from_saved`, plus `iter_saved_media` (the saved-posts listing) and `is_block_error` / `InstagramBlockedError`. No Tk imports — `importlib.reload`-friendly. |
+| `archive_api.py` | Pure-function HTTP layer for Instagram "Saved collections": `list_collections`, `ensure_archived_collection`, `move_to_archived`, `remove_from_saved`, plus `iter_saved_media` (the saved-posts listing), `fetch_profile_pic` and `is_block_error` / `InstagramBlockedError`. No Tk imports — `importlib.reload`-friendly. |
 | `diagnose_archive.py` | Standalone CLI probe for Instagram archive endpoints. Not wired into the GUI; use when IG changes endpoint shape. |
 | `tests/` | pytest suite. No network, no Tk window, never touches the real `config.json`/`downloaded.json` (the `app_module` fixture redirects paths to a temp dir). GUI-module tests skip if tkinter/instaloader/sv_ttk are missing. |
 | `workflows.html` | **Visual wireframe of every workflow.** Open in a browser. |
 | `ui_mockup.html` | Before/after mockup of the card-based main window. Fully implemented; kept as the design reference. |
 | `config.json` | `download_folder` (global), `last_used_account`, `accounts: {<user>: {archived_collection_id}}`, `log_collapsed`. Old flat single-account configs are migrated on launch by `migrate_cfg`. |
 | `downloaded.json` | `shortcodes` (dedupe set) + `history` (list of `{shortcode, downloaded_at, outcome, archived, account}`). Dedupe is across **all** accounts. `outcome` is `downloaded`, `skipped` or `unsaved`. |
+| `avatars/<username>.jpg` | Cached Instagram profile picture of each account (gitignored). Fetched once after login by `_refresh_avatar` (one `web_profile_info` request), refreshed when over 7 days old, skipped during a back-off. Shown as a circle only for the signed-in account; otherwise the letter avatar. Needs Pillow. |
 | `<username>.session` | instaloader's pickled cookie jar, one per account; auto-loaded on next login. Any `*.session` on disk shows up in the account dropdown. |
 
 ## Key classes in `instagram_downloader.py`
