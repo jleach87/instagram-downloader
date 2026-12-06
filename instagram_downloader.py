@@ -850,6 +850,8 @@ class App:
         style.configure("Accent.TButton", font=ui_font_bold)
         # Smaller rounded buttons for the secondary toolbar (same look as Remove).
         style.configure("Toolbar.TButton", font=("Segoe UI", 9))
+        # Flat header utility button: borderless until hovered, muted text.
+        style.configure("Header.Toolbutton", font=("Segoe UI", 9), padding=(8, 2, 8, 3))
         style.configure("Status.TLabel", font=ui_font_bold)
         # Slimmer progress bar — lives in a status strip now, not its own row.
         style.configure("TProgressbar", thickness=6)
@@ -1049,6 +1051,17 @@ class App:
         body.pack(fill="both", expand=True, padx=16, pady=14)
         CARD_GAP = 10
 
+        # ---------- Header strip ----------
+        # App-level utilities live here, outside the cards, so they don't read
+        # as download actions. Reload is a flat Toolbutton (no fill until hover).
+        header = tk.Frame(body, bg=self._bg)
+        header.pack(fill="x", pady=(0, 8))
+        tk.Label(header, text="Instagram Downloader", bg=self._bg, fg=self._mute,
+                 font=("Segoe UI Semibold", 10)).pack(side="left", padx=(2, 0))
+        self.reload_btn = ttk.Button(header, text="⟳  Reload app", command=self.on_relaunch,
+                                     style="Header.Toolbutton", cursor="hand2")
+        self.reload_btn.pack(side="right")
+
         # ---------- Account card ----------
         acct_card = self._make_card(body)
         acct_card.pack(fill="x")
@@ -1145,9 +1158,6 @@ class App:
         self.test_btn.pack(side="left", padx=(0, 6))
         self.review_btn = self._toolbar_button(toolbar, "📜  Recent downloads", self.on_review_recent)
         self.review_btn.pack(side="left", padx=(0, 6))
-        # Reload anchored to the right of the toolbar.
-        self.reload_btn = self._toolbar_button(toolbar, "⟳  Reload app", self.on_relaunch)
-        self.reload_btn.pack(side="right")
 
         # ---------- Single URL card ----------
         url_card = self._make_card(body, label="Single post URL")
