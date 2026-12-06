@@ -1,0 +1,6 @@
+# Runtime deps (same as the app) plus the test runner.
+instaloader
+sv_ttk
+Pillow
+requests
+pytest

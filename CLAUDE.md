@@ -14,6 +14,7 @@ Single-user, no server, no DB. State lives in three files next to the script.
 Instagram Downloader.bat        # launcher
 python instagram_downloader.py  # equivalent
 python diagnose_archive.py <user> <shortcode>  # debug archive API (console only)
+pip install -r requirements-dev.txt && python -m pytest   # test suite
 ```
 
 Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carousel picker), `requests`.
@@ -25,6 +26,7 @@ Dependencies: `instaloader`, `sv_ttk`, `Pillow` (optional but unlocks the carous
 | `instagram_downloader.py` | Tk GUI, worker threads, download orchestration, carousel picker, history. Single file, ~1900 lines. |
 | `archive_api.py` | Pure-function HTTP layer for Instagram "Saved collections": `list_collections`, `ensure_archived_collection`, `move_to_archived`, `remove_from_saved`. No Tk imports — `importlib.reload`-friendly. |
 | `diagnose_archive.py` | Standalone CLI probe for Instagram archive endpoints. Not wired into the GUI; use when IG changes endpoint shape. |
+| `tests/` | pytest suite. No network, no Tk window, never touches the real `config.json`/`downloaded.json` (the `app_module` fixture redirects paths to a temp dir). GUI-module tests skip if tkinter/instaloader/sv_ttk are missing. |
 | `workflows.html` | **Visual wireframe of every workflow.** Open in a browser. |
 | `config.json` | `username`, `download_folder`, `archived_collection_id`. |
 | `downloaded.json` | `shortcodes` (dedupe set) + `history` (list of `{shortcode, downloaded_at, outcome, archived}`). |
