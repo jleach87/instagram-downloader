@@ -4,6 +4,9 @@
 # Personal per-machine state
 config.json
 downloaded.json
+downloaded.json.*
+history-backups/
+*.tmp
 avatars/
 
 # Claude Code local settings
